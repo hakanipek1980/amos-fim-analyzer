@@ -1594,6 +1594,9 @@
 
   // ==================== Bootstrap ====================
   async function checkLocalCompanion() {
+    if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
+      return false;
+    }
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 700);
