@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>737 AMOS FIM Intelligence — NG &amp; MAX Arıza / Çözüm Analizi</title>
+  <meta name="theme-color" content="#0a0f18" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="stylesheet" href="./style.css?v=1" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
+  <script src="./app.js?v=1" defer></script>
+</head>
+<body>
+  <!-- Auth Gate (Cloud / Supabase mode only) -->
+  <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-label="Giriş">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="./icon.svg" alt="737 AMOS" width="48" height="48" />
+        <div>
+          <h1>737 AMOS FIM Intelligence</h1>
+          <p>Boeing 737NG &amp; 737MAX Filo Arıza ve Çözüm Analizi</p>
+        </div>
+      </div>
+      <div class="auth-notice">
+        Bu uygulama RLS korumalı özel AMOS kayıtlarını kullanır. Yetkili hesabınızla giriş yapın veya daha önce indirilmiş çevrimdışı önbellek ile devam edin.
+      </div>
+      <form id="auth-login-form" class="auth-form">
+        <label>
+          <span>E-posta</span>
+          <input id="auth-email" type="email" autocomplete="username" required placeholder="teknisyen@..." />
+        </label>
+        <label>
+          <span>Şifre</span>
+          <input id="auth-password" type="password" autocomplete="current-password" required placeholder="••••••••" />
+        </label>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-full">Giriş Yap</button>
+      </form>
+      <div class="auth-offline-row">
+        <button id="auth-use-offline-btn" type="button" class="btn btn-ghost btn-full hidden">
+          Çevrimdışı Önbellek ile Aç (<span id="auth-offline-count">0</span> WO)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Navigation Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <img src="./icon.svg" alt="737 AMOS" class="brand-icon" width="34" height="34" />
+      <div class="brand-text">
+        <div class="brand-title">737 AMOS FIM Intelligence</div>
+        <div class="brand-sub" id="header-telemetry">737NG &amp; 737MAX · Yükleniyor...</div>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <span id="mode-pill" class="mode-pill mode-cloud" title="Veri Kaynağı Modu">Bağlanıyor</span>
+
+      <button id="sign-mask-btn" type="button" class="btn btn-chip" title="Teknisyen sicil kodlarını (Sign) gizle/göster">
+        🔒 Sicil Maskeli
+      </button>
+
+      <button id="offline-sync-btn" type="button" class="btn btn-chip" title="Hangar çevrimdışı önbellek yönetimi">
+        ⬇ Offline (<span id="offline-badge-count">0</span>)
+      </button>
+
+      <button id="ai-settings-btn" type="button" class="btn btn-chip" title="Hibrit AI (Flash + Pro/High) Ayarları">
+        ⚙ AI / Ayarlar
+      </button>
+
+      <button id="theme-toggle-btn" type="button" class="btn btn-icon" title="Koyu / Gündüz Hangar Teması">
+        ☀
+      </button>
+
+      <button id="sign-out-btn" type="button" class="btn btn-chip hidden" title="Oturumu Kapat">
+        Çıkış
+      </button>
+    </div>
+  </header>
+
+  <!-- Safety Disclaimer Strip -->
+  <div class="safety-strip">
+    <strong>REFERENCE ONLY:</strong> AMOS geçmiş bakım kayıtlarından derlenmiş arıza/çözüm analizidir. Uçakta işlem yapmadan önce güncel <strong>Boeing AMM / FIM / MEL / SRM</strong> revizyonunu doğrulayın.
+  </div>
+
+  <!-- Primary Tabs -->
+  <nav class="main-tabs" role="tablist">
+    <button class="tab-btn active" data-tab="search" role="tab" aria-selected="true">
+      🔍 Arıza &amp; Çözüm Kıyasla
+    </button>
+    <button class="tab-btn" data-tab="dossier" role="tab" aria-selected="false">
+      ✈ Uçak Sicili &amp; Kronik Takip
+    </button>
+    <button class="tab-btn" data-tab="dashboard" role="tab" aria-selected="false">
+      📊 Filo &amp; Chapter Analizi
+    </button>
+  </nav>
+
+  <!-- Main Workspace -->
+  <main class="container">
+    <!-- ==================== TAB 1: SEARCH & COMPARISON ==================== -->
+    <section id="tab-search" class="tab-panel active">
+      <!-- Search & Filter Workbench -->
+      <div class="search-panel card">
+        <div class="search-bar-row">
+          <div class="search-input-wrap">
+            <input
+              id="q-input"
+              type="search"
+              placeholder="Arıza, semptom, FIM / Fault Code (ör. 21-55031), AMM, MEL, P/N veya WO No ara..."
+              autocomplete="off"
+            />
+            <button id="q-clear-btn" type="button" class="input-clear hidden" title="Temizle">✕</button>
+          </div>
+          <button id="q-search-btn" type="button" class="btn btn-primary">Ara &amp; Kıyasla</button>
+          <button id="ai-analyze-btn" type="button" class="btn btn-ai" title="2 Aşamalı Hibrit AI Analizi (Flash Tarama → Pro/High Kök Neden)">
+            ✦ AI Kök Neden Analizi
+          </button>
+        </div>
+
+        <div class="filters-grid">
+          <!-- Fleet Filter -->
+          <div class="filter-group">
+            <label>Uçak Tipi (Filo)</label>
+            <div class="segmented" id="fleet-segmented">
+              <button type="button" class="seg-btn active" data-fleet="ALL">Tümü</button>
+              <button type="button" class="seg-btn" data-fleet="737NG">737NG</button>
+              <button type="button" class="seg-btn" data-fleet="737MAX">737MAX</button>
+            </div>
+          </div>
+
+          <!-- Aircraft Tail Filter -->
+          <div class="filter-group">
+            <label for="ac-select">Belirli Uçak (Kuyruk — Opsiyonel)</label>
+            <select id="ac-select">
+              <option value="">Tüm Filo (Kuyruk Seçilmedi)</option>
+            </select>
+          </div>
+
+          <!-- ATA Chapter Filter -->
+          <div class="filter-group">
+            <label for="ata-select">ATA Chapter</label>
+            <select id="ata-select">
+              <option value="">Tüm Chapter'lar</option>
+            </select>
+          </div>
+
+          <!-- Status Filter -->
+          <div class="filter-group">
+            <label for="status-select">WO Durumu</label>
+            <select id="status-select">
+              <option value="ALL">Tümü (Açık + Kapalı)</option>
+              <option value="Closed">Closed (Çözüldü)</option>
+              <option value="Open">Open (Açık)</option>
+            </select>
+          </div>
+
+          <!-- Scope Filter (Line/PIREP vs Base/NRC) -->
+          <div class="filter-group">
+            <label>Kayıt Türü</label>
+            <div class="segmented" id="scope-segmented">
+              <button type="button" class="seg-btn active" data-scope="all">Tümü</button>
+              <button type="button" class="seg-btn" data-scope="line">Line / PIREP</button>
+              <button type="button" class="seg-btn" data-scope="nrc">Base / NRC</button>
+            </div>
+          </div>
+
+          <!-- Resolution Filter -->
+          <div class="filter-group">
+            <label for="res-select">Çözüm Tipi</label>
+            <select id="res-select">
+              <option value="ALL">Tüm Çözümler</option>
+              <option value="REPLACED">Parça Değişimi (Replaced)</option>
+              <option value="REPAIRED_SERVICED">Onarım / Servis / Ayar</option>
+              <option value="RESET_TEST_OPS">Reset / BITE / Ops Test</option>
+              <option value="DEFERRED_MEL_HIL">MEL / HIL / DIL Erteleme</option>
+              <option value="INSPECTED_NFF">Kontrol / NFF / Normal</option>
+              <option value="OTHER_ACTION">Diğer İşlemler</option>
+              <option value="OPEN_NO_ACTION">Açık / Aksiyon Yok</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="quick-toggles-row">
+          <label class="toggle-chip">
+            <input type="checkbox" id="only-mel-cb" />
+            <span>Sadece MEL / HIL / DIL</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="only-fim-cb" />
+            <span>Sadece FIM / Fault Code İçerenler</span>
+          </label>
+          <div class="quick-examples">
+            <span>Hızlı örnek:</span>
+            <button type="button" class="example-chip" data-q="antiskating" data-ata="21">21 Antiskating</button>
+            <button type="button" class="example-chip" data-q="pack trip" data-ata="21">Pack Trip</button>
+            <button type="button" class="example-chip" data-q="bleed trip" data-ata="36">36 Bleed Trip</button>
+            <button type="button" class="example-chip" data-q="oil qty" data-ata="79">79 Oil Qty</button>
+            <button type="button" class="example-chip" data-q="rudder" data-ata="27">27 Rudder</button>
+          </div>
+          <button id="reset-filters-btn" type="button" class="btn btn-ghost btn-sm">Filtreleri Sıfırla</button>
+        </div>
+      </div>
+
+      <!-- Loading Indicator -->
+      <div id="search-loading" class="loading-bar hidden">
+        <div class="spinner"></div>
+        <span>AMOS kayıtları taranıyor ve çözüm dağılımı hesaplanıyor...</span>
+      </div>
+
+      <!-- Dual Comparison Grid (Selected Aircraft vs Fleet) -->
+      <div id="comparison-area" class="comparison-grid hidden">
+        <!-- Left: Selected Aircraft Panel (shown only when a tail is selected) -->
+        <div id="aircraft-compare-card" class="card compare-card compare-aircraft hidden">
+          <div class="card-header">
+            <div>
+              <h2 id="ac-compare-title">Bu Uçakta Nasıl Çözüldü?</h2>
+              <p id="ac-compare-sub" class="muted"></p>
+            </div>
+            <button id="open-dossier-from-compare" type="button" class="btn btn-chip btn-sm">Uçak Siciline Git →</button>
+          </div>
+          <div id="ac-compare-kpis" class="mini-kpi-row"></div>
+          <div id="ac-compare-res-bars" class="res-bars compact"></div>
+          <div id="ac-compare-list" class="mini-wo-list"></div>
+        </div>
+
+        <!-- Right: Fleet Resolution Intelligence Panel -->
+        <div id="fleet-compare-card" class="card compare-card compare-fleet">
+          <div class="card-header">
+            <div>
+              <h2 id="fleet-compare-title">Filo Çözüm Analizi (Tüm Filo)</h2>
+              <p id="fleet-compare-sub" class="muted"></p>
+            </div>
+            <div id="fleet-split-badges" class="badge-row"></div>
+          </div>
+          <div class="fleet-analytics-layout">
+            <div>
+              <h3 class="subhead">Arıza Filoda Nasıl Çözüldü?</h3>
+              <div id="fleet-res-bars" class="res-bars"></div>
+            </div>
+            <div>
+              <h3 class="subhead">En Sık Referanslar (Tıkla → Filtrele)</h3>
+              <div id="fleet-top-refs" class="refs-cloud"></div>
+            </div>
+            <div>
+              <h3 class="subhead">En Çok Etkilenen Kuyruklar (Kronik)</h3>
+              <div id="fleet-top-tails" class="tails-cloud"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- WO Results Feed -->
+      <div class="results-header">
+        <div id="results-count-label" class="results-count">Kayıtlar yükleniyor...</div>
+        <div class="results-actions">
+          <button id="export-csv-btn" type="button" class="btn btn-ghost btn-sm">⬇ Görünür Listeyi CSV İndir</button>
+          <div id="pagination-top" class="pagination"></div>
+        </div>
+      </div>
+
+      <div id="wo-list" class="wo-list"></div>
+      <div id="pagination-bottom" class="pagination pagination-bottom"></div>
+    </section>
+
+    <!-- ==================== TAB 2: AIRCRAFT DOSSIER ==================== -->
+    <section id="tab-dossier" class="tab-panel">
+      <div class="card dossier-picker-card">
+        <div class="dossier-picker-row">
+          <div>
+            <h2>✈ Uçak Sicili &amp; Kronik Arıza Radarı</h2>
+            <p class="muted">Bir kuyruk seçerek o uçaktaki tüm açık WO'ları, tekrarlayan (kronik) alt-chapter arızalarını ve çözüm tarihçesini inceleyin.</p>
+          </div>
+          <div class="dossier-controls">
+            <select id="dossier-ac-select" class="select-lg"></select>
+            <button id="dossier-ai-btn" type="button" class="btn btn-ai">✦ Bu Uçağı AI ile Analiz Et</button>
+          </div>
+        </div>
+        <div id="dossier-tail-pills" class="tail-roster-strip"></div>
+      </div>
+
+      <div id="dossier-loading" class="loading-bar hidden">
+        <div class="spinner"></div>
+        <span>Uçak sicili hazırlanıyor...</span>
+      </div>
+
+      <div id="dossier-content" class="hidden">
+        <div id="dossier-kpis" class="kpi-grid"></div>
+
+        <div class="dossier-two-col">
+          <!-- Chronic Repetitive Defects Radar -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>🔁 Kronik / Tekrarlayan Alt-Chapter Arızaları (Line/PIREP ≥ 3)</h3>
+                <p class="muted">Aynı alt-ATA'da sık tekrar eden arızalar ve parça değişimi vs. reset oranı</p>
+              </div>
+            </div>
+            <div id="dossier-chronic-list" class="chronic-list"></div>
+          </div>
+
+          <!-- Chapter Distribution on this Aircraft -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>📂 ATA Chapter Dağılımı</h3>
+                <p class="muted">Herhangi bir chapter'a tıklayarak bu uçaktaki kayıtlarını açın</p>
+              </div>
+            </div>
+            <div id="dossier-ata-bars" class="ata-bars"></div>
+          </div>
+        </div>
+
+        <!-- Open WOs on this Aircraft -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🔴 Açık İş Emirleri (Open WOs)</h3>
+            <span id="dossier-open-badge" class="badge badge-open">0</span>
+          </div>
+          <div id="dossier-open-list" class="wo-list compact-list"></div>
+        </div>
+
+        <!-- Recent WOs on this Aircraft -->
+        <div class="card">
+          <div class="card-header">
+            <h3>🕒 Son 30 Kayıt (Kronolojik)</h3>
+            <button id="dossier-view-all-btn" type="button" class="btn btn-chip btn-sm">Arama Ekranında Tümünü Aç →</button>
+          </div>
+          <div id="dossier-recent-list" class="wo-list compact-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: FLEET & CHAPTER DASHBOARD ==================== -->
+    <section id="tab-dashboard" class="tab-panel">
+      <div id="dash-kpis" class="kpi-grid"></div>
+
+      <div class="dashboard-two-col">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>📂 ATA Chapter Matrisi — 737NG vs 737MAX</h3>
+              <p class="muted">Satıra tıklayarak ilgili chapter'ın arıza ve çözüm kıyaslamasını açın</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="dash-chapter-table">
+              <thead>
+                <tr>
+                  <th>ATA</th>
+                  <th>Sistem</th>
+                  <th class="num">Toplam</th>
+                  <th class="num">737NG</th>
+                  <th class="num">737MAX</th>
+                  <th class="num">Line</th>
+                  <th class="num">MEL/HIL</th>
+                  <th class="num">Açık</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="dash-side-stack">
+          <div class="card">
+            <div class="card-header">
+              <h3>🛠 Filo Geneli Çözüm Dağılımı</h3>
+            </div>
+            <div id="dash-res-bars" class="res-bars"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>📍 En Yoğun İstasyonlar</h3>
+            </div>
+            <div id="dash-stations" class="station-bars"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>📦 Veri Senkronizasyon Özeti</h3>
+            </div>
+            <div id="dash-meta" class="meta-box"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== WO DETAIL MODAL ==================== -->
+  <div id="wo-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="wo-modal"></div>
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="wo-modal-title">WO Detayı</h3>
+          <div id="wo-modal-meta" class="badge-row"></div>
+        </div>
+        <button type="button" class="btn btn-icon" data-close-modal="wo-modal">✕</button>
+      </div>
+      <div id="wo-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== 2-STAGE HYBRID AI DRAWER/MODAL ==================== -->
+  <div id="ai-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="ai-modal"></div>
+    <div class="modal-box modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3>✦ 2 Aşamalı Hibrit AI Kök Neden &amp; Çözüm Analizi</h3>
+          <p class="muted">Aşama 1: Düşük Model (Tarama &amp; Kümeleme) → Aşama 2: Yüksek Muhakeme Modeli (Karar &amp; Çözüm Sentezi)</p>
+        </div>
+        <button type="button" class="btn btn-icon" data-close-modal="ai-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="ai-context-bar" class="ai-context-bar"></div>
+        <div class="ai-pipeline-steps">
+          <div id="ai-step-0" class="ai-stage">0. Deterministik Veri Çekimi (SQL/FTS)</div>
+          <div id="ai-step-1" class="ai-stage">1. Tarama &amp; Kümeleme (Düşük Model)</div>
+          <div id="ai-step-2" class="ai-stage">2. Kök Neden &amp; Çözüm Sentezi (Üst Model)</div>
+        </div>
+        <div class="ai-controls-row">
+          <input id="ai-extra-prompt" type="text" placeholder="Opsiyonel ek soru (ör. sadece elektrik/sensör kaynaklı çözümlere odaklan)..." />
+          <button id="ai-run-btn" type="button" class="btn btn-ai">Analizi Başlat</button>
+          <button id="ai-copy-btn" type="button" class="btn btn-ghost hidden">📋 Kopyala</button>
+        </div>
+        <div id="ai-output" class="ai-output">
+          <p class="muted">Hazır. Mevcut arama/uçak/chapter filtresindeki en ilgili kayıtlar çekilip önce düşük modelde ayıklanır, ardından üst modelde WO numaralı çözüm brifingine dönüştürülür. Sicil kodları gönderilmeden otomatik maskelenir.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== OFFLINE SYNC MODAL ==================== -->
+  <div id="offline-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="offline-modal"></div>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div>
+          <h3>⬇ Hangar Çevrimdışı (Offline) Önbellek</h3>
+          <p class="muted">İnternetsiz ortamda arama ve kıyaslama için filo/chapter verilerini tarayıcı IndexedDB'ye indirin.</p>
+        </div>
+        <button type="button" class="btn btn-icon" data-close-modal="offline-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="offline-status-box" class="meta-box"></div>
+        <div class="offline-form">
+          <label>
+            <span>İndirilecek Filo</span>
+            <select id="offline-fleet-select">
+              <option value="737MAX">737MAX (Tümü — ~8.800 WO, hızlı)</option>
+              <option value="737NG">737NG (Chapter seçerek veya tümü)</option>
+              <option value="ALL">Tüm Filo (737NG + 737MAX)</option>
+            </select>
+          </label>
+          <label>
+            <span>Belirli Chapter (Opsiyonel)</span>
+            <select id="offline-ata-select">
+              <option value="">Tüm Chapter'lar</option>
+            </select>
+          </label>
+          <div class="offline-btn-row">
+            <button id="offline-download-btn" type="button" class="btn btn-primary">İndir ve Kaydet</button>
+            <button id="offline-toggle-mode-btn" type="button" class="btn btn-chip">Çevrimdışı Moda Geç</button>
+            <button id="offline-clear-btn" type="button" class="btn btn-danger-ghost">Önbelleği Temizle</button>
+          </div>
+          <div id="offline-progress" class="offline-progress hidden"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== AI & SETTINGS MODAL ==================== -->
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close-modal="settings-modal"></div>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div>
+          <h3>⚙ AI Model Organizasyonu &amp; Ayarlar</h3>
+          <p class="muted">API anahtarı yalnızca bu cihazın tarayıcı hafızasında (localStorage) tutulur; GitHub veya Supabase'e gönderilmez.</p>
+        </div>
+        <button type="button" class="btn btn-icon" data-close-modal="settings-modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-form">
+          <label>
+            <span>Gemini API Anahtarı (Opsiyonel — Sadece AI Analiz Butonu İçin)</span>
+            <input id="cfg-gemini-key" type="password" placeholder="AIza..." autocomplete="off" />
+          </label>
+          <label>
+            <span>Aşama 1 — Tarama &amp; Kümeleme Modeli (Düşük Maliyet / Hızlı)</span>
+            <input id="cfg-scan-model" type="text" value="gemini-2.5-flash" />
+          </label>
+          <label>
+            <span>Aşama 2 — Karar &amp; Kök Neden Modeli (Yüksek Muhakeme)</span>
+            <input id="cfg-deep-model" type="text" value="gemini-2.5-pro" />
+          </label>
+          <div class="settings-info">
+            <strong>Bağlı Supabase Projesi:</strong> <code>xonzggswnstzheivtcky</code> (737 AMOS FIM · eu-central-1)<br />
+            <strong>Güncelleme Akışı:</strong> Yeni AMOS <code>.txt</code> dosyalarını <code>C:\projeler\amos-fim-analyzer\data\ng</code> veya <code>data\max</code> klasörüne atıp <code>amos-guncelle-ve-yukle.bat</code> çalıştırmanız yeterli.
+          </div>
+          <div class="offline-btn-row">
+            <button id="cfg-save-btn" type="button" class="btn btn-primary">Ayarları Kaydet</button>
+            <button id="cfg-clear-key-btn" type="button" class="btn btn-danger-ghost">API Anahtarını Sil</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# Security: NEVER commit AMOS raw data, SQLite DBs, JSONL exports, or secrets to GitHub
+*.sqlite
+*.db
+*.jsonl
+*.txt
+.env
+.env.*
+data/
+build/
+__pycache__/
