@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="stylesheet" href="./style.css?v=1" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
-  <script src="./app.js?v=2" defer></script>
+  <script src="./app.js?v=3" defer></script>
 </head>
 <body>
   <!-- Auth Gate (Cloud / Supabase mode only) -->
@@ -506,6 +506,21 @@
           <div class="offline-btn-row">
             <button id="cfg-save-btn" type="button" class="btn btn-primary">Ayarları Kaydet</button>
             <button id="cfg-clear-key-btn" type="button" class="btn btn-danger-ghost">API Anahtarını Sil</button>
+          </div>
+          <hr style="border:none;border-top:1px solid var(--border);margin:6px 0" />
+          <div id="pwd-change-section" class="settings-form hidden">
+            <strong>🔑 Hesap Şifremi Değiştir</strong>
+            <label>
+              <span>Yeni Şifre (en az 8 karakter)</span>
+              <input id="cfg-new-pwd" type="password" autocomplete="new-password" placeholder="Yeni şifreniz..." />
+            </label>
+            <label>
+              <span>Yeni Şifre (Tekrar)</span>
+              <input id="cfg-new-pwd2" type="password" autocomplete="new-password" placeholder="Tekrar yazın..." />
+            </label>
+            <div class="offline-btn-row">
+              <button id="cfg-pwd-save-btn" type="button" class="btn btn-primary">Şifreyi Güncelle</button>
+            </div>
           </div>
         </div>
       </div>

@@ -1524,7 +1524,35 @@
       $("cfg-gemini-key").value = cfg.key;
       $("cfg-scan-model").value = cfg.scanModel;
       $("cfg-deep-model").value = cfg.deepModel;
+      $("pwd-change-section").classList.toggle("hidden", !(supa && state.user));
+      $("cfg-new-pwd").value = "";
+      $("cfg-new-pwd2").value = "";
       $("settings-modal").classList.remove("hidden");
+    });
+    $("cfg-pwd-save-btn").addEventListener("click", async () => {
+      const p1 = $("cfg-new-pwd").value;
+      const p2 = $("cfg-new-pwd2").value;
+      if (p1.length < 8) {
+        toast("Yeni şifre en az 8 karakter olmalı.", 3000);
+        return;
+      }
+      if (p1 !== p2) {
+        toast("Şifreler eşleşmiyor.", 3000);
+        return;
+      }
+      const btn = $("cfg-pwd-save-btn");
+      btn.disabled = true;
+      try {
+        const { error } = await supa.auth.updateUser({ password: p1 });
+        if (error) throw error;
+        $("cfg-new-pwd").value = "";
+        $("cfg-new-pwd2").value = "";
+        toast("Şifreniz başarıyla güncellendi!", 3500);
+      } catch (err) {
+        toast("Şifre güncellenemedi: " + (err.message || err), 4000);
+      } finally {
+        btn.disabled = false;
+      }
     });
     $("cfg-save-btn").addEventListener("click", () => {
       localStorage.setItem(LS_KEYS.geminiKey, $("cfg-gemini-key").value.trim());
