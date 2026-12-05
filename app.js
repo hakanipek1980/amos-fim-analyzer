@@ -1141,8 +1141,7 @@
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-        "Api-Revision": "2026-05-20"
+        "x-goog-api-key": apiKey
       },
       body: JSON.stringify(body)
     });
@@ -1151,9 +1150,9 @@
       const msg = data?.error?.message || `Gemini HTTP ${res.status}`;
       throw new Error(msg);
     }
-    // Interactions API v1: extract text from trailing model_output steps
+    // Extract text from Interactions API v1 (supports both `steps` and `outputs` schemas)
+    const chunks = [];
     if (Array.isArray(data.steps)) {
-      const chunks = [];
       for (const st of data.steps) {
         if (st && st.type === "model_output" && Array.isArray(st.content)) {
           for (const c of st.content) {
@@ -1161,13 +1160,21 @@
           }
         }
       }
-      if (chunks.length) return chunks.join("\n");
     }
-    if (typeof data.output_text === "string") return data.output_text;
-    // Fallback for outputs array if returned
-    if (Array.isArray(data.outputs)) {
-      return data.outputs.map((o) => o?.text || "").filter(Boolean).join("\n");
+    if (!chunks.length && Array.isArray(data.outputs)) {
+      for (const o of data.outputs) {
+        if (!o) continue;
+        if (o.type === "text" && o.text) chunks.push(o.text);
+        else if (typeof o.text === "string" && o.text) chunks.push(o.text);
+        else if (Array.isArray(o.content)) {
+          for (const c of o.content) {
+            if (c && c.text) chunks.push(c.text);
+          }
+        }
+      }
     }
+    if (chunks.length) return chunks.join("\n");
+    if (typeof data.output_text === "string" && data.output_text) return data.output_text;
     throw new Error("Gemini boş yanıt döndürdü.");
   }
 
