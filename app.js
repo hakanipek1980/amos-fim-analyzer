@@ -66,7 +66,8 @@
     maskSign: "amos-fim-mask-sign-v1",
     geminiKey: "amos-fim-gemini-key-v1",
     scanModel: "amos-fim-scan-model-v1",
-    deepModel: "amos-fim-deep-model-v1"
+    deepModel: "amos-fim-deep-model-v1",
+    dashCache: "amos-fim-dash-cache-v1"
   };
 
   let supa = null;
@@ -372,7 +373,7 @@
   }
 
   // ==================== Unified Data Service ====================
-  async function callRpc(name, params = {}) {
+  async function callRpc(name, params = {}, retry = 1) {
     if (state.mode === "local") {
       const res = await fetch(`/api/rpc/${name}`, {
         method: "POST",
@@ -387,7 +388,25 @@
     }
     if (!supa) throw new Error("Supabase istemcisi başlatılmadı");
     const { data, error } = await supa.rpc(name, params);
-    if (error) throw error;
+    if (error) {
+      const msg = String(error.message || "");
+      const isAuthErr = error.code === "PGRST301" || error.status === 401 || /jwt|expired|unauthorized/i.test(msg);
+      if (isAuthErr && retry > 0) {
+        const { data: ref } = await supa.auth.refreshSession();
+        if (ref && ref.session) {
+          return callRpc(name, params, retry - 1);
+        }
+        state.user = null;
+        $("sign-out-btn").classList.add("hidden");
+        $("auth-gate").classList.remove("hidden");
+        throw new Error("Oturum süresi doldu — lütfen tekrar giriş yapın.");
+      }
+      if (retry > 0 && /timeout|network|fetch|57014/i.test(msg + " " + (error.code || ""))) {
+        await new Promise((r) => setTimeout(r, 450));
+        return callRpc(name, params, retry - 1);
+      }
+      throw error;
+    }
     return data;
   }
 
@@ -590,7 +609,9 @@
   }
 
   // ==================== Search & Comparison Controller ====================
+  let searchSeq = 0;
   async function runSearchAndCompare() {
+    const seq = ++searchSeq;
     $("search-loading").classList.remove("hidden");
     const f = state.filters;
     const commonParams = {
@@ -605,7 +626,7 @@
     };
 
     try {
-      const [searchRes, cmpRes] = await Promise.all([
+      const [searchSettled, cmpSettled] = await Promise.allSettled([
         callRpc("search_amos_workorders", {
           ...commonParams,
           p_res_cat: f.resCat,
@@ -614,15 +635,35 @@
         }),
         callRpc("get_amos_comparison", commonParams)
       ]);
-      state.lastSearch = searchRes || { total_count: 0, items: [] };
-      state.lastComparison = cmpRes || null;
-      renderComparison();
-      renderSearchResults();
-    } catch (err) {
-      console.error(err);
-      toast("Sorgu hatası: " + (err.message || err), 4000);
+      if (seq !== searchSeq) return;
+
+      if (cmpSettled.status === "fulfilled") {
+        state.lastComparison = cmpSettled.value || null;
+        renderComparison();
+      } else {
+        console.error("Comparison error:", cmpSettled.reason);
+        toast("Özet kıyaslama yavaş kaldı: " + (cmpSettled.reason?.message || cmpSettled.reason), 3500);
+      }
+
+      if (searchSettled.status === "fulfilled") {
+        state.lastSearch = searchSettled.value || { total_count: 0, items: [] };
+        renderSearchResults();
+      } else {
+        console.error("Search error:", searchSettled.reason);
+        const errMsg = searchSettled.reason?.message || String(searchSettled.reason);
+        $("results-count-label").textContent = "Sorgu alınamadı";
+        $("wo-list").innerHTML = `
+          <div class="card" style="text-align:center;padding:24px">
+            <div style="color:var(--open-color);font-weight:700;margin-bottom:8px">Bağlantı veya sorgu zaman aşımı</div>
+            <div class="muted" style="margin-bottom:12px">${esc(errMsg)}</div>
+            <button type="button" class="btn btn-primary" id="retry-search-btn">Tekrar Dene</button>
+          </div>
+        `;
+        const rb = $("retry-search-btn");
+        if (rb) rb.addEventListener("click", () => runSearchAndCompare());
+      }
     } finally {
-      $("search-loading").classList.add("hidden");
+      if (seq === searchSeq) $("search-loading").classList.add("hidden");
     }
   }
 
@@ -910,19 +951,40 @@
   }
 
   // ==================== Dashboard Controller ====================
+  function applyDashboardData(d) {
+    if (!d) return;
+    state.dashboard = d;
+    state.roster = d.aircraft_roster || [];
+    populateSelectors(d);
+    renderDashboard(d);
+
+    const fc = d.fleet_counts || {};
+    $("header-telemetry").textContent =
+      `${fmtNum(d.total)} WO · 737NG: ${fmtNum(fc["737NG"])} · 737MAX: ${fmtNum(fc["737MAX"])} · ${state.roster.length} Uçak · ${fmtNum(d.open)} Açık`;
+  }
+
   async function loadDashboard() {
+    // Hydrate dropdowns immediately from localStorage cache so aircraft/ATA menus are NEVER empty
+    if (state.mode === "cloud") {
+      try {
+        const cached = JSON.parse(localStorage.getItem(LS_KEYS.dashCache) || "null");
+        if (cached && cached.aircraft_roster && cached.chapters) {
+          applyDashboardData(cached);
+        }
+      } catch {}
+    }
+
     try {
       const d = await callRpc("get_amos_dashboard_stats", {});
-      state.dashboard = d;
-      state.roster = d.aircraft_roster || [];
-      populateSelectors(d);
-      renderDashboard(d);
-
-      const fc = d.fleet_counts || {};
-      $("header-telemetry").textContent =
-        `${fmtNum(d.total)} WO · 737NG: ${fmtNum(fc["737NG"])} · 737MAX: ${fmtNum(fc["737MAX"])} · ${state.roster.length} Uçak · ${fmtNum(d.open)} Açık`;
+      applyDashboardData(d);
+      if (state.mode === "cloud" && d && d.aircraft_roster && d.aircraft_roster.length) {
+        try { localStorage.setItem(LS_KEYS.dashCache, JSON.stringify(d)); } catch {}
+      }
     } catch (err) {
       console.error(err);
+      if (!state.dashboard) {
+        $("header-telemetry").textContent = "Bağlantı hatası — yenileyin";
+      }
       toast("Özet istatistikler alınamadı: " + (err.message || err), 4000);
     }
   }
@@ -1662,18 +1724,30 @@
       return;
     }
 
-    // 2. Cloud Supabase mode
+    // 2. Cloud Supabase mode (verify/refresh session so stale tokens don't hang)
     if (window.supabase && window.supabase.createClient) {
       supa = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
       const { data } = await supa.auth.getSession();
       if (data && data.session && data.session.user) {
-        state.user = data.session.user;
-        state.mode = "cloud";
-        $("sign-out-btn").classList.remove("hidden");
-        updateModePill();
-        await loadDashboard();
-        await runSearchAndCompare();
-        return;
+        // Validate token freshness; refresh silently if near expiry
+        const exp = data.session.expires_at || 0;
+        if (exp && exp * 1000 < Date.now() + 60000) {
+          const { data: refreshed } = await supa.auth.refreshSession();
+          if (!refreshed || !refreshed.session) {
+            state.user = null;
+          } else {
+            state.user = refreshed.session.user;
+          }
+        } else {
+          state.user = data.session.user;
+        }
+        if (state.user) {
+          state.mode = "cloud";
+          $("sign-out-btn").classList.remove("hidden");
+          updateModePill();
+          await Promise.allSettled([loadDashboard(), runSearchAndCompare()]);
+          return;
+        }
       }
     }
 
