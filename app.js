@@ -1105,35 +1105,70 @@
     `;
   }
 
-  // ==================== 2-Stage Hybrid AI Engine (Flash Scan → Pro/High Synthesis) ====================
+  // ==================== 2-Stage Hybrid AI Engine (Flash-Lite Scan → Gemini 4 Synthesis) ====================
+  const LEGACY_MODEL_RE = /^gemini-(?:1\.5|2\.0|2\.5)-/i;
+
   function getAiConfig() {
+    let scanModel = localStorage.getItem(LS_KEYS.scanModel) || "gemini-3.5-flash-lite";
+    let deepModel = localStorage.getItem(LS_KEYS.deepModel) || "gemini-4-hydrogen";
+    if (LEGACY_MODEL_RE.test(scanModel)) {
+      scanModel = "gemini-3.5-flash-lite";
+      localStorage.setItem(LS_KEYS.scanModel, scanModel);
+    }
+    if (LEGACY_MODEL_RE.test(deepModel)) {
+      deepModel = "gemini-4-hydrogen";
+      localStorage.setItem(LS_KEYS.deepModel, deepModel);
+    }
     return {
       key: localStorage.getItem(LS_KEYS.geminiKey) || "",
-      scanModel: localStorage.getItem(LS_KEYS.scanModel) || "gemini-2.5-flash",
-      deepModel: localStorage.getItem(LS_KEYS.deepModel) || "gemini-2.5-pro"
+      scanModel,
+      deepModel
     };
   }
 
   async function callGemini(model, apiKey, systemInstruction, userPrompt, jsonMode = false) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const endpoint = "https://generativelanguage.googleapis.com/v1/interactions";
+    const sysText = jsonMode
+      ? `${systemInstruction}\nReturn ONLY valid JSON without markdown code fences.`
+      : systemInstruction;
     const body = {
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature: jsonMode ? 0.1 : 0.25,
-        ...(jsonMode ? { responseMimeType: "application/json" } : {})
-      }
+      model,
+      system_instruction: sysText,
+      input: userPrompt,
+      store: false
     };
     const res = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+        "Api-Revision": "2026-05-20"
+      },
       body: JSON.stringify(body)
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.error ? data.error.message : `Gemini HTTP ${res.status}`);
+      const msg = data?.error?.message || `Gemini HTTP ${res.status}`;
+      throw new Error(msg);
     }
-    return data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("\n") || "";
+    // Interactions API v1: extract text from trailing model_output steps
+    if (Array.isArray(data.steps)) {
+      const chunks = [];
+      for (const st of data.steps) {
+        if (st && st.type === "model_output" && Array.isArray(st.content)) {
+          for (const c of st.content) {
+            if (c && c.type === "text" && c.text) chunks.push(c.text);
+          }
+        }
+      }
+      if (chunks.length) return chunks.join("\n");
+    }
+    if (typeof data.output_text === "string") return data.output_text;
+    // Fallback for outputs array if returned
+    if (Array.isArray(data.outputs)) {
+      return data.outputs.map((o) => o?.text || "").filter(Boolean).join("\n");
+    }
+    throw new Error("Gemini boş yanıt döndürdü.");
   }
 
   function renderSimpleMarkdown(md) {
@@ -1618,8 +1653,8 @@
     });
     $("cfg-save-btn").addEventListener("click", () => {
       localStorage.setItem(LS_KEYS.geminiKey, $("cfg-gemini-key").value.trim());
-      localStorage.setItem(LS_KEYS.scanModel, $("cfg-scan-model").value.trim() || "gemini-2.5-flash");
-      localStorage.setItem(LS_KEYS.deepModel, $("cfg-deep-model").value.trim() || "gemini-2.5-pro");
+      localStorage.setItem(LS_KEYS.scanModel, $("cfg-scan-model").value.trim() || "gemini-3.5-flash-lite");
+      localStorage.setItem(LS_KEYS.deepModel, $("cfg-deep-model").value.trim() || "gemini-4-hydrogen");
       $("settings-modal").classList.add("hidden");
       toast("AI model ayarları kaydedildi.");
     });

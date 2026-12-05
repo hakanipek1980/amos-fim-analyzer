@@ -7,9 +7,9 @@
   <meta name="theme-color" content="#0a0f18" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./style.css?v=1" />
+  <link rel="stylesheet" href="./style.css?v=2" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
-  <script src="./app.js?v=4" defer></script>
+  <script src="./app.js?v=5" defer></script>
 </head>
 <body>
   <!-- Auth Gate (Cloud / Supabase mode only) -->
@@ -492,12 +492,22 @@
             <input id="cfg-gemini-key" type="password" placeholder="AIza..." autocomplete="off" />
           </label>
           <label>
-            <span>Aşama 1 — Tarama &amp; Kümeleme Modeli (Düşük Maliyet / Hızlı)</span>
-            <input id="cfg-scan-model" type="text" value="gemini-2.5-flash" />
+            <span>Aşama 1 — Tarama &amp; Kümeleme Modeli (Düşük Maliyet / En Hızlı)</span>
+            <select id="cfg-scan-model">
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Önerilen — En hızlı / Free tier uyumlu)</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Hafif / Hızlı)</option>
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Dengeli Gemini 4)</option>
+            </select>
           </label>
           <label>
             <span>Aşama 2 — Karar &amp; Kök Neden Modeli (Yüksek Muhakeme)</span>
-            <input id="cfg-deep-model" type="text" value="gemini-2.5-pro" />
+            <select id="cfg-deep-model">
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Önerilen — Gemini 4 Dengeli)</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Free tier yedek / En hızlı)</option>
+              <option value="gemini-4-neon">gemini-4-neon (Üst Muhakeme — Paid tier)</option>
+              <option value="gemini-4-argon">gemini-4-argon (Hızlı Frontier — Paid tier)</option>
+              <option value="gemini-4-carbon">gemini-4-carbon (Maksimum Derinlik — Paid tier)</option>
+            </select>
           </label>
           <div class="settings-info">
             <strong>Bağlı Supabase Projesi:</strong> <code>xonzggswnstzheivtcky</code> (737 AMOS FIM · eu-central-1)<br />
