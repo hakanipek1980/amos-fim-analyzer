@@ -6,6 +6,7 @@
   const IDB_NAME = "amos-fim-offline-v1";
   const IDB_STORE = "workorders";
   const PAGE_SIZE = 40;
+  const COMP_PAGE_SIZE = 50;
 
   const ATA_NAMES = {
     "21": "Air Conditioning & Pressurization",
@@ -96,7 +97,26 @@
     lastComparison: null,
     currentDossierAc: "",
     lastDossier: null,
-    lastAiMarkdown: ""
+    lastAiMarkdown: "",
+    compFilters: {
+      pn: "",
+      sn: "",
+      tail: "",
+      ata: "",
+      ataSub: "",
+      fleet: "ALL",
+      offset: 0
+    },
+    lastComp: { total_count: 0, items: [] },
+    lastCompSummary: null,
+    drawerComp: {
+      tail: "",
+      ata: "",
+      q: "",
+      offset: 0,
+      total: 0,
+      items: []
+    }
   };
 
   const $ = (id) => document.getElementById(id);
@@ -111,6 +131,35 @@
 
   function fmtNum(n) {
     return Number(n || 0).toLocaleString("tr-TR");
+  }
+
+  function normalizeTail(raw) {
+    const t = String(raw || "").trim().toUpperCase();
+    if (!t) return "";
+    if (t.startsWith("TC-")) return t;
+    if (/^[A-Z0-9]{3}$/.test(t)) return "TC-" + t;
+    return t;
+  }
+
+  function stripTc(tail) {
+    const t = String(tail || "").trim().toUpperCase();
+    return t.startsWith("TC-") ? t.slice(3) : t;
+  }
+
+  function compStatusBadgeClass(status) {
+    const s = String(status || "").trim().toUpperCase();
+    if (s === "CORRECT") return "badge-status-ok";
+    if (s === "ADDITIONAL") return "badge-status-add";
+    if (s === "WRONG" || s === "MULTI_BOOKED") return "badge-status-err";
+    if (s === "UNKNOWN" || s === "UNDETECTED") return "badge-status-warn";
+    return "badge-res";
+  }
+
+  function compFleetLabel(acType) {
+    const t = String(acType || "").toUpperCase();
+    if (t.includes("MAX")) return "737MAX";
+    if (t.includes("800") || t.includes("NG")) return "737NG";
+    return acType || "—";
   }
 
   function maskTechSign(sign) {
@@ -410,6 +459,99 @@
     return data;
   }
 
+  async function queryFleetComponents({ pn = "", sn = "", tail = "", ata = "", fleet = "ALL", limit = COMP_PAGE_SIZE, offset = 0 } = {}, retry = 1) {
+    const cleanPn = String(pn || "").trim();
+    const cleanSn = String(sn || "").trim();
+    const cleanTail = normalizeTail(tail);
+    const cleanAta = String(ata || "").trim();
+    const cleanFleet = String(fleet || "ALL").trim().toUpperCase();
+
+    if (state.mode === "local") {
+      const res = await fetch("/api/fleet_components", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pn: cleanPn, sn: cleanSn, tail: cleanTail, ata: cleanAta, fleet: cleanFleet, limit, offset })
+      });
+      if (!res.ok) {
+        let msg = `Local API HTTP ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j && j.error) msg = j.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      return await res.json();
+    }
+
+    if (state.mode === "offline") {
+      throw new Error("Filo Komponent sorgusu (91.018 kayıt) sunucu taraflı çalışır. Sorgulamak için Cloud veya Yerel SQLite moduna geçin.");
+    }
+
+    if (!supa) throw new Error("Supabase istemcisi başlatılmadı");
+
+    let q = supa
+      .from("fleet_components")
+      .select("id,tail,ac_type,pn,desc,sn,ata,ata_chapter,pos,pos_desc,status,updated", { count: "exact" });
+
+    if (cleanPn) q = q.ilike("pn", `%${cleanPn}%`);
+    if (cleanSn) q = q.ilike("sn", `%${cleanSn}%`);
+    if (cleanTail) q = q.eq("tail", cleanTail);
+    if (cleanAta) {
+      if (cleanAta.length <= 2) {
+        q = q.eq("ata_chapter", cleanAta.padStart(2, "0"));
+      } else {
+        q = q.ilike("ata", `${cleanAta}%`);
+      }
+    }
+    if (cleanFleet === "737MAX") {
+      q = q.ilike("ac_type", "%MAX%");
+    } else if (cleanFleet === "737NG") {
+      q = q.ilike("ac_type", "%800%");
+    }
+
+    q = q
+      .order("tail", { ascending: true })
+      .order("ata", { ascending: true })
+      .order("pn", { ascending: true })
+      .range(offset, offset + limit - 1);
+
+    const { data, count, error } = await q;
+    if (error) {
+      const msg = String(error.message || "");
+      const isAuthErr = error.code === "PGRST301" || error.status === 401 || /jwt|expired|unauthorized/i.test(msg);
+      if (isAuthErr && retry > 0) {
+        const { data: ref } = await supa.auth.refreshSession();
+        if (ref && ref.session) {
+          return queryFleetComponents({ pn, sn, tail, ata, fleet, limit, offset }, retry - 1);
+        }
+        state.user = null;
+        $("sign-out-btn").classList.add("hidden");
+        $("auth-gate").classList.remove("hidden");
+        throw new Error("Oturum süresi doldu — lütfen tekrar giriş yapın.");
+      }
+      if (retry > 0 && /timeout|network|fetch|57014/i.test(msg + " " + (error.code || ""))) {
+        await new Promise((r) => setTimeout(r, 450));
+        return queryFleetComponents({ pn, sn, tail, ata, fleet, limit, offset }, retry - 1);
+      }
+      throw error;
+    }
+
+    return { total_count: Number(count || 0), limit, offset, items: data || [] };
+  }
+
+  async function queryFleetComponentSummary({ pn = "", sn = "", tail = "", ata = "", fleet = "ALL" } = {}) {
+    if (state.mode === "offline") {
+      return null;
+    }
+    return await callRpc("get_fleet_component_summary", {
+      p_pn: String(pn || "").trim(),
+      p_tail: normalizeTail(tail),
+      p_ata: String(ata || "").trim(),
+      p_sn: String(sn || "").trim(),
+      p_ac_type: String(fleet || "ALL").trim().toUpperCase()
+    });
+  }
+
   function updateModePill() {
     const pill = $("mode-pill");
     pill.className = "mode-pill";
@@ -490,7 +632,7 @@
             <span class="wo-no" data-open-wo="${esc(w.wo_no)}">WO ${esc(w.wo_no)}</span>
             <span class="badge ${fleetCls}">${esc(w.fleet)}</span>
             <button type="button" class="badge badge-tail" data-jump-tail="${esc(w.aircraft)}" title="Uçak siciline git">TC-${esc(w.aircraft)}</button>
-            <span class="badge badge-ata">ATA ${esc(w.ata_full)}</span>
+            <button type="button" class="badge badge-ata badge-ata-click" data-comp-tail="${esc(w.aircraft)}" data-comp-ata="${esc(w.ata_chapter || "")}" title="Bu uçakta ATA ${esc(w.ata_chapter || "")} altında takılı komponentleri göster">ATA ${esc(w.ata_full)}</button>
             <span class="badge ${statusCls}">${esc(w.status)}</span>
             <span class="badge ${w.is_nrc ? "badge-nrc" : "badge-line"}">${w.is_nrc ? "Base / NRC" : "Line / PIREP"}</span>
             ${w.is_mel ? `<span class="badge badge-mel">MEL/HIL</span>` : ""}
@@ -512,7 +654,10 @@
         </div>
         <div class="wo-foot">
           <div class="refs-cloud">${refPills.join("")}</div>
-          <button type="button" class="btn btn-ghost btn-sm" data-open-wo="${esc(w.wo_no)}">Tüm Adımları Aç (${w.step_count || 1} adım / ${w.action_count || 0} aksiyon)</button>
+          <div class="wo-foot-actions">
+            <button type="button" class="btn btn-chip btn-xs" data-comp-tail="${esc(w.aircraft)}" data-comp-ata="${esc(w.ata_chapter || "")}" title="TC-${esc(w.aircraft)} uçağında ATA ${esc(w.ata_chapter || "")} altında takılı komponentler">🔩 Takılı Komponentler</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-open-wo="${esc(w.wo_no)}">Tüm Adımları Aç (${w.step_count || 1} adım / ${w.action_count || 0} aksiyon)</button>
+          </div>
         </div>
       </article>
     `;
@@ -528,6 +673,12 @@
     container.querySelectorAll("[data-jump-tail]").forEach((el) => {
       el.addEventListener("click", () => openAircraftDossier(el.getAttribute("data-jump-tail")));
     });
+    container.querySelectorAll("[data-comp-tail]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openComponentDrawer(el.getAttribute("data-comp-tail"), el.getAttribute("data-comp-ata") || "");
+      });
+    });
     container.querySelectorAll("[data-qref]").forEach((el) => {
       el.addEventListener("click", () => {
         const ref = el.getAttribute("data-qref");
@@ -542,6 +693,13 @@
 
   function openWoModal(w) {
     $("wo-modal-title").textContent = `WO ${w.wo_no} — TC-${w.aircraft} (${w.fleet})`;
+    const compBtn = $("wo-modal-comp-btn");
+    if (compBtn) {
+      compBtn.classList.remove("hidden");
+      compBtn.setAttribute("data-tail", w.aircraft || "");
+      compBtn.setAttribute("data-ata", w.ata_chapter || "");
+      compBtn.textContent = `🔩 TC-${w.aircraft} · ATA ${w.ata_chapter || "Tümü"} Komponentleri`;
+    }
     $("wo-modal-meta").innerHTML = `
       <span class="badge ${w.fleet === "737MAX" ? "badge-max" : "badge-ng"}">${esc(w.fleet)}</span>
       <span class="badge badge-ata">ATA ${esc(w.ata_full)}</span>
@@ -568,7 +726,11 @@
     const refChips = [];
     for (const [lbl, arr, cls] of refGroups) {
       for (const r of (arr || [])) {
-        refChips.push(`<span class="ref-pill ${cls}">${esc(lbl)}: ${esc(r)}</span>`);
+        if (lbl === "P/N") {
+          refChips.push(`<button type="button" class="ref-pill ${cls}" data-modal-pn="${esc(r)}" title="Bu P/N'in 85 uçaktaki efektivitesini sorgula">🔩 P/N: ${esc(r)}</button>`);
+        } else {
+          refChips.push(`<span class="ref-pill ${cls}">${esc(lbl)}: ${esc(r)}</span>`);
+        }
       }
     }
     if (refChips.length) {
@@ -605,6 +767,13 @@
     }
 
     $("wo-modal-body").innerHTML = html;
+    $("wo-modal-body").querySelectorAll("[data-modal-pn]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const pn = el.getAttribute("data-modal-pn");
+        $("wo-modal").classList.add("hidden");
+        jumpToComponentSearch({ pn });
+      });
+    });
     $("wo-modal").classList.remove("hidden");
   }
 
@@ -880,19 +1049,32 @@
     // Chronic sub-ATAs
     const chList = d.chronic_sub_atas || [];
     $("dossier-chronic-list").innerHTML = chList.length
-      ? chList.map((c) => `
-          <div class="chronic-item" data-chronic-sub="${esc(c.ata_sub)}">
-            <div class="chronic-top">
-              <div>
-                <span class="badge badge-ata">ATA ${esc(c.ata_sub)}</span>
-                <strong style="margin-left:6px">${c.count} kez tekrar</strong>
+      ? chList.map((c) => {
+          const ch2 = String(c.ata_sub || "").slice(0, 2);
+          return `
+            <div class="chronic-item" data-chronic-sub="${esc(c.ata_sub)}">
+              <div class="chronic-top">
+                <div>
+                  <span class="badge badge-ata">ATA ${esc(c.ata_sub)}</span>
+                  <strong style="margin-left:6px">${c.count} kez tekrar</strong>
+                </div>
+                <span class="wo-date">Değişim: ${c.replaced} · Reset/Test: ${c.reset_ops} · Son: ${esc(c.last_date || "")}</span>
               </div>
-              <span class="wo-date">Değişim: ${c.replaced} · Reset/Test: ${c.reset_ops} · Son: ${esc(c.last_date || "")}</span>
+              <div class="chronic-actions">
+                <div style="font-size:12.5px;flex:1">${esc(c.sample_defect || "—")}</div>
+                <button type="button" class="btn btn-chip btn-xs" data-chronic-comp-ata="${esc(ch2)}" title="TC-${esc(d.aircraft)} uçağında ATA ${esc(ch2)} altında takılı komponentler">🔩 Takılı Komponentler</button>
+              </div>
             </div>
-            <div style="font-size:12.5px">${esc(c.sample_defect || "—")}</div>
-          </div>
-        `).join("")
+          `;
+        }).join("")
       : `<div class="muted">Bu uçakta Line/PIREP kapsamında 3+ tekrarlayan alt-ATA tespit edilmedi.</div>`;
+
+    $("dossier-chronic-list").querySelectorAll("[data-chronic-comp-ata]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openComponentDrawer(d.aircraft, btn.getAttribute("data-chronic-comp-ata") || "");
+      });
+    });
 
     $("dossier-chronic-list").querySelectorAll("[data-chronic-sub]").forEach((el) => {
       el.addEventListener("click", () => {
@@ -917,7 +1099,10 @@
         <div class="ata-bar-row" data-dossier-ata="${esc(a.ata)}">
           <div class="ata-bar-top">
             <span class="ata-bar-label"><strong>ATA ${esc(a.ata)}</strong> — ${esc(ATA_NAMES[a.ata] || "")}</span>
-            <span class="wo-date">${fmtNum(a.total)} WO${a.open ? ` (${a.open} açık)` : ""}</span>
+            <span class="ata-bar-right">
+              <span class="wo-date">${fmtNum(a.total)} WO${a.open ? ` (${a.open} açık)` : ""}</span>
+              <button type="button" class="btn btn-chip btn-xs" data-dossier-ata-comp="${esc(a.ata)}" title="TC-${esc(d.aircraft)} uçağında ATA ${esc(a.ata)} takılı komponentler">🔩</button>
+            </span>
           </div>
           <div class="res-bar-track">
             <div class="res-bar-fill res-REPAIRED_SERVICED" style="width:${Math.max(pct, 2)}%"></div>
@@ -925,6 +1110,12 @@
         </div>
       `;
     }).join("");
+    $("dossier-ata-bars").querySelectorAll("[data-dossier-ata-comp]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openComponentDrawer(d.aircraft, btn.getAttribute("data-dossier-ata-comp") || "");
+      });
+    });
     $("dossier-ata-bars").querySelectorAll("[data-dossier-ata]").forEach((el) => {
       el.addEventListener("click", () => {
         state.filters.aircraft = d.aircraft;
@@ -1007,6 +1198,23 @@
     $("ac-select").innerHTML = buildAcOpts(true);
     $("dossier-ac-select").innerHTML = buildAcOpts(false);
 
+    // Fleet Component tail selector uses TC-XXX format matching fleet_components.tail
+    const compTailOpts = `
+      <option value="">Tüm Filo (${roster.length} Uçak)</option>
+      <optgroup label="737MAX (${maxList.length} Uçak)">
+        ${maxList.map((a) => `<option value="TC-${esc(a.aircraft)}">TC-${esc(a.aircraft)} (737MAX)</option>`).join("")}
+      </optgroup>
+      <optgroup label="737NG (${ngList.length} Uçak)">
+        ${ngList.map((a) => `<option value="TC-${esc(a.aircraft)}">TC-${esc(a.aircraft)} (737NG)</option>`).join("")}
+      </optgroup>
+    `;
+    const compTailSel = $("comp-tail-select");
+    if (compTailSel) {
+      const prevTail = compTailSel.value;
+      compTailSel.innerHTML = compTailOpts;
+      if (prevTail) compTailSel.value = prevTail;
+    }
+
     // Quick tail pills in Dossier tab
     $("dossier-tail-pills").innerHTML = roster.map((a) => `
       <button type="button" class="tail-btn ${a.fleet === "737MAX" ? "is-max" : "is-ng"}" data-tail="${esc(a.aircraft)}">
@@ -1024,6 +1232,24 @@
     ).join("");
     $("ata-select").innerHTML = ataOpts;
     $("offline-ata-select").innerHTML = ataOpts;
+
+    // Component ATA dropdown includes full ATA_NAMES list (including 25, 33, 35, 38 etc.)
+    const allAtaCodes = Array.from(new Set([...Object.keys(ATA_NAMES), ...chs.map((c) => c.ata)])).sort();
+    const compAtaOpts = `<option value="">Tüm ATA Chapter'lar (${allAtaCodes.length})</option>` + allAtaCodes.map((code) =>
+      `<option value="${esc(code)}">ATA ${esc(code)} — ${esc(ATA_NAMES[code] || "Chapter " + code)}</option>`
+    ).join("");
+    if ($("comp-ata-select")) {
+      const prevAta = $("comp-ata-select").value;
+      $("comp-ata-select").innerHTML = compAtaOpts;
+      if (prevAta) $("comp-ata-select").value = prevAta;
+    }
+    if ($("drawer-ata-select")) {
+      const prevDrawAta = $("drawer-ata-select").value;
+      $("drawer-ata-select").innerHTML = `<option value="">Tüm ATA'lar (Tüm Uçak)</option>` + allAtaCodes.map((code) =>
+        `<option value="${esc(code)}">ATA ${esc(code)} — ${esc(ATA_NAMES[code] || "Chapter " + code)}</option>`
+      ).join("");
+      if (prevDrawAta) $("drawer-ata-select").value = prevDrawAta;
+    }
   }
 
   function renderDashboard(d) {
@@ -1067,8 +1293,15 @@
         <td class="num">${fmtNum(c.line)}</td>
         <td class="num">${fmtNum(c.mel)}</td>
         <td class="num" style="color:${c.open ? "var(--open-color)" : "inherit"}">${fmtNum(c.open)}</td>
+        <td class="num"><button type="button" class="btn btn-chip btn-xs" data-dash-comp-ata="${esc(c.ata)}" title="Filo genelinde ATA ${esc(c.ata)} takılı komponentlerini aç">🔩</button></td>
       </tr>
     `).join("");
+    tbody.querySelectorAll("[data-dash-comp-ata]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        jumpToComponentSearch({ ata: btn.getAttribute("data-dash-comp-ata") || "" });
+      });
+    });
     tbody.querySelectorAll("[data-dash-ata]").forEach((tr) => {
       tr.addEventListener("click", () => {
         state.filters.ata = tr.getAttribute("data-dash-ata");
@@ -1406,6 +1639,462 @@
     a.click();
   }
 
+  // ==================== Fleet Components & P/N Effectiveness Controller ====================
+  let compSeq = 0;
+
+  function syncCompControls() {
+    const f = state.compFilters;
+    $("comp-pn-input").value = f.pn;
+    $("comp-pn-clear").classList.toggle("hidden", !f.pn);
+    $("comp-sn-input").value = f.sn;
+    $("comp-sn-clear").classList.toggle("hidden", !f.sn);
+    $("comp-tail-select").value = f.tail;
+    $("comp-ata-select").value = f.ata;
+    $("comp-ata-sub-input").value = f.ataSub;
+    document.querySelectorAll("#comp-fleet-segmented .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-comp-fleet") === f.fleet);
+    });
+  }
+
+  function jumpToComponentSearch({ pn = "", sn = "", tail = "", ata = "", ataSub = "", fleet = "ALL" } = {}) {
+    state.compFilters = {
+      pn: String(pn || "").trim(),
+      sn: String(sn || "").trim(),
+      tail: normalizeTail(tail),
+      ata: String(ata || "").trim(),
+      ataSub: String(ataSub || "").trim(),
+      fleet: String(fleet || "ALL").trim().toUpperCase(),
+      offset: 0
+    };
+    syncCompControls();
+    switchTab("components");
+    runComponentSearch();
+  }
+
+  async function runComponentSearch() {
+    const f = state.compFilters;
+    const pn = f.pn.trim();
+    const sn = f.sn.trim();
+    const tail = normalizeTail(f.tail);
+    const effectiveAta = f.ataSub.trim() || f.ata.trim();
+    const hint = $("comp-hint-bar");
+
+    const hasOtherFilter = Boolean(sn || tail || effectiveAta);
+
+    if (pn.length > 0 && pn.length < 3 && !hasOtherFilter) {
+      hint.classList.remove("hidden");
+      hint.classList.add("is-warn");
+      hint.innerHTML = `P/N efektivite sorgusu için <strong>en az 3 karakter</strong> yazın (şu an <code>${pn.length}/3</code>) veya yanına Uçak / ATA / S/N filtresi ekleyin.`;
+      $("comp-summary-card").classList.add("hidden");
+      $("comp-results-wrap").classList.add("hidden");
+      return;
+    }
+
+    if (!pn && !hasOtherFilter) {
+      hint.classList.remove("hidden", "is-warn");
+      hint.innerHTML = `P/N efektivite sorgusu için <strong>en az 3 karakter</strong> yazın veya <strong>Uçak</strong>, <strong>ATA</strong> ya da <strong>S/N</strong> seçerek sorgulayın. Tüm aramalar sunucu taraflı çalışır.`;
+      $("comp-summary-card").classList.add("hidden");
+      $("comp-results-wrap").classList.add("hidden");
+      return;
+    }
+
+    hint.classList.add("hidden");
+    const seq = ++compSeq;
+    $("comp-loading").classList.remove("hidden");
+
+    const queryObj = {
+      pn,
+      sn,
+      tail,
+      ata: effectiveAta,
+      fleet: f.fleet,
+      limit: COMP_PAGE_SIZE,
+      offset: f.offset
+    };
+
+    try {
+      const [pageSettled, sumSettled] = await Promise.allSettled([
+        queryFleetComponents(queryObj),
+        queryFleetComponentSummary(queryObj)
+      ]);
+      if (seq !== compSeq) return;
+
+      if (pageSettled.status === "rejected") {
+        throw pageSettled.reason;
+      }
+
+      state.lastComp = pageSettled.value || { total_count: 0, items: [] };
+      state.lastCompSummary = sumSettled.status === "fulfilled" ? sumSettled.value : null;
+
+      renderCompSummary();
+      renderCompTable();
+    } catch (err) {
+      if (seq !== compSeq) return;
+      console.error("Component search error:", err);
+      hint.classList.remove("hidden");
+      hint.classList.add("is-warn");
+      hint.textContent = "Komponent sorgusu alınamadı: " + (err.message || err);
+      $("comp-summary-card").classList.add("hidden");
+      $("comp-results-wrap").classList.add("hidden");
+    } finally {
+      if (seq === compSeq) $("comp-loading").classList.add("hidden");
+    }
+  }
+
+  function renderCompSummary() {
+    const sum = state.lastCompSummary;
+    const totalFallback = Number(state.lastComp.total_count || 0);
+    const totalQty = sum ? Number(sum.total_qty || 0) : totalFallback;
+    const tailCount = sum ? Number(sum.tail_count || 0) : new Set((state.lastComp.items || []).map((x) => x.tail)).size;
+    const distinctPns = sum ? Number(sum.distinct_pn_count || 0) : 0;
+
+    $("comp-summary-card").classList.remove("hidden");
+    $("comp-summary-headline").textContent =
+      totalQty > 0
+        ? `Toplam ${fmtNum(tailCount)} uçakta ${fmtNum(totalQty)} adet takılı`
+        : "Eşleşen aktif komponent bulunamadı";
+
+    const f = state.compFilters;
+    const parts = [];
+    if (f.pn) parts.push(`P/N: "${f.pn}"`);
+    if (f.sn) parts.push(`S/N: "${f.sn}"`);
+    if (f.tail) parts.push(`Uçak: ${f.tail}`);
+    const effAta = f.ataSub.trim() || f.ata.trim();
+    if (effAta) parts.push(`ATA: ${effAta}`);
+    if (f.fleet !== "ALL") parts.push(`Filo: ${f.fleet}`);
+    if (distinctPns > 0) parts.push(`${fmtNum(distinctPns)} tekil P/N`);
+    if (sum && sum.latest_updated) {
+      parts.push(`AMOS Raporu: ${sum.latest_updated}`);
+      $("comp-snapshot-badge").textContent = `85 Uçak · ${sum.latest_updated.slice(0, 26)}`;
+    }
+    $("comp-summary-sub").textContent = parts.join(" · ");
+
+    const bf = (sum && sum.by_fleet) || {};
+    const badges = [];
+    if (bf["737NG"]) {
+      badges.push(`<span class="badge badge-ng">737NG: ${fmtNum(bf["737NG"].tails)} uçak / ${fmtNum(bf["737NG"].qty)} adet</span>`);
+    }
+    if (bf["737MAX"]) {
+      badges.push(`<span class="badge badge-max">737MAX: ${fmtNum(bf["737MAX"].tails)} uçak / ${fmtNum(bf["737MAX"].qty)} adet</span>`);
+    }
+    $("comp-summary-badges").innerHTML = badges.join("");
+
+    const tails = (sum && Array.isArray(sum.tails)) ? sum.tails : [];
+    const chipsWrap = $("comp-tail-chips-wrap");
+    if (tails.length > 0 && !f.tail) {
+      chipsWrap.classList.remove("hidden");
+      $("comp-tail-chips").innerHTML = tails.map((t) => {
+        const isMax = String(t.ac_type || "").toUpperCase().includes("MAX");
+        return `
+          <button type="button" class="tail-btn ${isMax ? "is-max" : "is-ng"}" data-comp-chip-tail="${esc(t.tail)}" title="${esc(t.tail)} (${esc(t.ac_type)}) — ${t.qty} adet">
+            ${esc(t.tail)} <span style="opacity:0.75">(${t.qty})</span>
+          </button>
+        `;
+      }).join("");
+      $("comp-tail-chips").querySelectorAll("[data-comp-chip-tail]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.compFilters.tail = btn.getAttribute("data-comp-chip-tail") || "";
+          state.compFilters.offset = 0;
+          syncCompControls();
+          runComponentSearch();
+        });
+      });
+    } else {
+      chipsWrap.classList.add("hidden");
+    }
+  }
+
+  function renderCompTable() {
+    const res = state.lastComp;
+    const total = Number(res.total_count || 0);
+    const items = res.items || [];
+    $("comp-results-wrap").classList.remove("hidden");
+
+    const start = total ? state.compFilters.offset + 1 : 0;
+    const end = Math.min(state.compFilters.offset + items.length, total);
+    $("comp-results-count").textContent = total
+      ? `Gösterilen: ${fmtNum(start)}–${fmtNum(end)} / Toplam ${fmtNum(total)} Komponent`
+      : "Kayıt bulunamadı.";
+
+    const tbody = $("comp-tbody");
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">Seçili kriterlerle eşleşen aktif komponent bulunamadı.</td></tr>`;
+    } else {
+      tbody.innerHTML = items.map((r) => {
+        const fl = compFleetLabel(r.ac_type);
+        const flCls = fl === "737MAX" ? "badge-max" : "badge-ng";
+        const stCls = compStatusBadgeClass(r.status);
+        const shortTail = stripTc(r.tail);
+        return `
+          <tr>
+            <td>
+              <button type="button" class="badge badge-tail" data-comp-dossier="${esc(shortTail)}" title="Uçak sicilini aç">${esc(r.tail)}</button>
+            </td>
+            <td><span class="badge ${flCls}">${esc(fl)}</span></td>
+            <td>
+              <div class="comp-pn-cell">
+                <button type="button" class="ref-pill ref-pn" data-comp-filter-pn="${esc(r.pn)}" title="Bu P/N'in 85 uçaktaki efektivitesini gör">${esc(r.pn)}</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-comp-search-wo="${esc(r.pn)}" title="Bu P/N'i AMOS arıza kayıtlarında ara">WO</button>
+              </div>
+            </td>
+            <td>${esc(r.desc || "—")}</td>
+            <td>
+              ${r.sn ? `<button type="button" class="ref-pill" data-comp-filter-sn="${esc(r.sn)}" title="Bu S/N'i filoda ara">${esc(r.sn)}</button>` : `<span class="muted">—</span>`}
+            </td>
+            <td>
+              <button type="button" class="badge badge-ata badge-ata-click" data-comp-filter-ata="${esc(r.ata_chapter || r.ata || "")}" title="ATA filtresine ekle">ATA ${esc(r.ata || "—")}</button>
+            </td>
+            <td>
+              <div class="comp-pos-code">${esc(r.pos || "ADDITIONAL")}</div>
+              ${r.pos_desc ? `<div class="comp-pos-desc">${esc(r.pos_desc)}</div>` : ""}
+            </td>
+            <td><span class="badge ${stCls}">${esc(r.status || "—")}</span></td>
+          </tr>
+        `;
+      }).join("");
+
+      tbody.querySelectorAll("[data-comp-dossier]").forEach((el) => {
+        el.addEventListener("click", () => openAircraftDossier(el.getAttribute("data-comp-dossier")));
+      });
+      tbody.querySelectorAll("[data-comp-filter-pn]").forEach((el) => {
+        el.addEventListener("click", () => {
+          jumpToComponentSearch({ pn: el.getAttribute("data-comp-filter-pn") || "" });
+        });
+      });
+      tbody.querySelectorAll("[data-comp-search-wo]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const pn = el.getAttribute("data-comp-search-wo") || "";
+          state.filters.query = pn;
+          state.filters.offset = 0;
+          syncFilterControls();
+          switchTab("search");
+          runSearchAndCompare();
+        });
+      });
+      tbody.querySelectorAll("[data-comp-filter-sn]").forEach((el) => {
+        el.addEventListener("click", () => {
+          jumpToComponentSearch({ sn: el.getAttribute("data-comp-filter-sn") || "" });
+        });
+      });
+      tbody.querySelectorAll("[data-comp-filter-ata]").forEach((el) => {
+        el.addEventListener("click", () => {
+          const ataVal = el.getAttribute("data-comp-filter-ata") || "";
+          if (ataVal.length === 2) {
+            state.compFilters.ata = ataVal;
+            state.compFilters.ataSub = "";
+          } else {
+            state.compFilters.ataSub = ataVal;
+          }
+          state.compFilters.offset = 0;
+          syncCompControls();
+          runComponentSearch();
+        });
+      });
+    }
+
+    renderCompPagination(total);
+  }
+
+  function renderCompPagination(total) {
+    const totalPages = Math.max(1, Math.ceil(total / COMP_PAGE_SIZE));
+    const curPage = Math.floor(state.compFilters.offset / COMP_PAGE_SIZE) + 1;
+    const html = total > COMP_PAGE_SIZE
+      ? `
+        <button type="button" class="btn btn-ghost btn-sm" data-comp-page="${curPage - 1}" ${curPage <= 1 ? "disabled" : ""}>← Önceki</button>
+        <span class="wo-date">Sayfa ${curPage} / ${totalPages}</span>
+        <button type="button" class="btn btn-ghost btn-sm" data-comp-page="${curPage + 1}" ${curPage >= totalPages ? "disabled" : ""}>Sonraki →</button>
+      `
+      : "";
+    ["comp-pagination-top", "comp-pagination-bottom"].forEach((id) => {
+      const box = $(id);
+      box.innerHTML = html;
+      box.querySelectorAll("[data-comp-page]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = Number(btn.getAttribute("data-comp-page"));
+          state.compFilters.offset = Math.max(0, (p - 1) * COMP_PAGE_SIZE);
+          runComponentSearch();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+      });
+    });
+  }
+
+  function exportCompCsv() {
+    const items = state.lastComp.items || [];
+    if (!items.length) {
+      toast("Dışa aktarılacak komponent kaydı yok.");
+      return;
+    }
+    const cols = ["tail", "ac_type", "pn", "desc", "sn", "ata", "pos", "pos_desc", "status", "updated"];
+    const q = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+    const lines = [cols.join(","), ...items.map((r) => cols.map((c) => q(r[c])).join(","))];
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `fleet_components_${state.compFilters.pn || state.compFilters.tail || "export"}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+  }
+
+  // ==================== Installed Components Side Drawer (Cross-Integration) ====================
+  let drawerSeq = 0;
+
+  async function openComponentDrawer(aircraftOrTail, ata = "") {
+    const tail = normalizeTail(aircraftOrTail);
+    if (!tail) {
+      toast("Önce bir uçak kuyruğu seçin.");
+      return;
+    }
+    // Extract 2-digit ATA chapter when a full sub-ATA like 21-51-00 is passed so both '21' and '21-51-00' rows appear
+    const rawAta = String(ata || "").trim();
+    const ataChapter = /^\d{2}/.test(rawAta) ? rawAta.slice(0, 2) : rawAta;
+
+    state.drawerComp = {
+      tail,
+      ata: ataChapter,
+      q: "",
+      offset: 0,
+      total: 0,
+      items: []
+    };
+
+    $("drawer-comp-title").textContent = `🔩 Uçaktaki Takılı Komponentler — ${tail}`;
+    $("drawer-ata-select").value = ataChapter;
+    $("drawer-q-input").value = "";
+    $("comp-drawer-modal").classList.remove("hidden");
+
+    await fetchDrawerComponents(false);
+  }
+
+  async function fetchDrawerComponents(append = false) {
+    const d = state.drawerComp;
+    const seq = ++drawerSeq;
+    const body = $("drawer-comp-body");
+    const limit = 60;
+
+    if (!append) {
+      d.offset = 0;
+      d.items = [];
+      body.innerHTML = `<div class="loading-bar"><div class="spinner"></div><span>${esc(d.tail)} takılı komponentleri yükleniyor...</span></div>`;
+    }
+
+    const qText = d.q.trim();
+    const ataLabel = d.ata ? `ATA ${d.ata}${ATA_NAMES[d.ata] ? " · " + ATA_NAMES[d.ata] : ""}` : "Tüm ATA'lar";
+    $("drawer-comp-meta").innerHTML = `
+      <span class="badge badge-tail">${esc(d.tail)}</span>
+      <span class="badge badge-ata">${esc(ataLabel)}</span>
+      <span class="wo-date">Sorgulanıyor...</span>
+    `;
+
+    try {
+      // Allow quick in-drawer filter to match P/N or S/N via parallel or smart heuristic
+      let res;
+      if (qText) {
+        const [byPn, bySn] = await Promise.all([
+          queryFleetComponents({ tail: d.tail, ata: d.ata, pn: qText, limit, offset: d.offset }),
+          queryFleetComponents({ tail: d.tail, ata: d.ata, sn: qText, limit, offset: d.offset })
+        ]);
+        const seen = new Set();
+        const merged = [];
+        for (const r of [...(byPn.items || []), ...(bySn.items || [])]) {
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push(r);
+          }
+        }
+        res = { total_count: Math.max(byPn.total_count || 0, bySn.total_count || 0, merged.length), items: merged };
+      } else {
+        res = await queryFleetComponents({ tail: d.tail, ata: d.ata, limit, offset: d.offset });
+      }
+      if (seq !== drawerSeq) return;
+
+      d.total = Number(res.total_count || 0);
+      d.items = append ? [...d.items, ...(res.items || [])] : (res.items || []);
+      d.offset = d.items.length;
+
+      const fl = d.items[0] ? compFleetLabel(d.items[0].ac_type) : "";
+      $("drawer-comp-meta").innerHTML = `
+        <span class="badge badge-tail">${esc(d.tail)}</span>
+        ${fl ? `<span class="badge ${fl === "737MAX" ? "badge-max" : "badge-ng"}">${esc(fl)}</span>` : ""}
+        <span class="badge badge-ata">${esc(ataLabel)}</span>
+        <span class="badge badge-status-ok">${fmtNum(d.total)} adet takılı</span>
+      `;
+
+      renderDrawerComponents();
+    } catch (err) {
+      if (seq !== drawerSeq) return;
+      body.innerHTML = `<div class="auth-error">Komponent listesi alınamadı: ${esc(err.message || err)}</div>`;
+    }
+  }
+
+  function renderDrawerComponents() {
+    const d = state.drawerComp;
+    const body = $("drawer-comp-body");
+    if (!d.items.length) {
+      body.innerHTML = `
+        <div class="meta-box" style="text-align:center;padding:24px">
+          <div><strong>${esc(d.tail)}</strong> uçağında bu filtreyle eşleşen aktif komponent bulunamadı.</div>
+          <div class="muted" style="margin-top:6px">Yukarıdaki ATA menüsünden "Tüm ATA'lar" seçerek uçağın tüm konfigürasyonunu görebilirsiniz.</div>
+        </div>
+      `;
+      return;
+    }
+
+    const cards = d.items.map((r) => `
+      <div class="drawer-comp-card">
+        <div class="drawer-comp-head">
+          <div class="comp-pn-cell">
+            <strong style="font-family:var(--mono);color:var(--max-color);font-size:13.5px">P/N ${esc(r.pn)}</strong>
+            <span class="badge badge-ata">ATA ${esc(r.ata || "—")}</span>
+            <span class="badge ${compStatusBadgeClass(r.status)}">${esc(r.status || "—")}</span>
+          </div>
+          <div class="header-btn-group">
+            <button type="button" class="btn btn-chip btn-xs" data-drawer-eff-pn="${esc(r.pn)}" title="Bu P/N 85 uçaktan hangilerinde takılı?">Efektivite (85 Uçak)</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-drawer-wo-pn="${esc(r.pn)}" title="Bu P/N'i AMOS arızalarında ara">WO Ara</button>
+          </div>
+        </div>
+        <div class="drawer-comp-desc">${esc(r.desc || "—")}</div>
+        <div class="drawer-comp-grid">
+          <span>S/N: ${r.sn ? `<button type="button" class="ref-pill" style="padding:1px 6px" data-drawer-sn="${esc(r.sn)}">${esc(r.sn)}</button>` : "<code>—</code>"}</span>
+          <span>Pozisyon: <code>${esc(r.pos || "ADDITIONAL")}</code>${r.pos_desc ? ` · ${esc(r.pos_desc)}` : ""}</span>
+        </div>
+      </div>
+    `).join("");
+
+    const moreBtn = d.items.length < d.total && !d.q.trim()
+      ? `<div style="text-align:center;margin-top:12px"><button id="drawer-load-more-btn" type="button" class="btn btn-ghost">Daha Fazla Yükle (${fmtNum(d.items.length)} / ${fmtNum(d.total)})</button></div>`
+      : "";
+
+    body.innerHTML = `<div class="drawer-comp-list">${cards}</div>${moreBtn}`;
+
+    body.querySelectorAll("[data-drawer-eff-pn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("comp-drawer-modal").classList.add("hidden");
+        jumpToComponentSearch({ pn: btn.getAttribute("data-drawer-eff-pn") || "" });
+      });
+    });
+    body.querySelectorAll("[data-drawer-wo-pn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pn = btn.getAttribute("data-drawer-wo-pn") || "";
+        $("comp-drawer-modal").classList.add("hidden");
+        state.filters.query = pn;
+        state.filters.offset = 0;
+        syncFilterControls();
+        switchTab("search");
+        runSearchAndCompare();
+      });
+    });
+    body.querySelectorAll("[data-drawer-sn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("comp-drawer-modal").classList.add("hidden");
+        jumpToComponentSearch({ sn: btn.getAttribute("data-drawer-sn") || "" });
+      });
+    });
+    const more = $("drawer-load-more-btn");
+    if (more) {
+      more.addEventListener("click", () => fetchDrawerComponents(true));
+    }
+  }
+
   // ==================== UI & Tab Wiring ====================
   function switchTab(tab) {
     state.activeTab = tab;
@@ -1547,11 +2236,146 @@
     $("open-dossier-from-compare").addEventListener("click", () => {
       if (state.filters.aircraft) openAircraftDossier(state.filters.aircraft);
     });
+    $("open-comp-from-compare").addEventListener("click", () => {
+      if (state.filters.aircraft) openComponentDrawer(state.filters.aircraft, state.filters.ata || "");
+    });
+    $("wo-modal-comp-btn").addEventListener("click", () => {
+      const btn = $("wo-modal-comp-btn");
+      const tail = btn.getAttribute("data-tail");
+      const ata = btn.getAttribute("data-ata") || "";
+      if (tail) openComponentDrawer(tail, ata);
+    });
 
     $("export-csv-btn").addEventListener("click", exportVisibleCsv);
 
     // Dossier controls
     $("dossier-ac-select").addEventListener("change", (e) => openAircraftDossier(e.target.value));
+    $("dossier-comp-btn").addEventListener("click", () => {
+      if (state.currentDossierAc) openComponentDrawer(state.currentDossierAc, "");
+    });
+
+    // Fleet Components tab controls
+    let compDebounce = null;
+    const scheduleCompSearch = (delay = 360) => {
+      clearTimeout(compDebounce);
+      compDebounce = setTimeout(() => {
+        state.compFilters.offset = 0;
+        runComponentSearch();
+      }, delay);
+    };
+
+    $("comp-pn-input").addEventListener("input", (e) => {
+      state.compFilters.pn = e.target.value;
+      $("comp-pn-clear").classList.toggle("hidden", !state.compFilters.pn);
+      scheduleCompSearch(380);
+    });
+    $("comp-pn-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        clearTimeout(compDebounce);
+        state.compFilters.offset = 0;
+        runComponentSearch();
+      }
+    });
+    $("comp-pn-clear").addEventListener("click", () => {
+      state.compFilters.pn = "";
+      state.compFilters.offset = 0;
+      syncCompControls();
+      runComponentSearch();
+    });
+
+    $("comp-sn-input").addEventListener("input", (e) => {
+      state.compFilters.sn = e.target.value;
+      $("comp-sn-clear").classList.toggle("hidden", !state.compFilters.sn);
+      scheduleCompSearch(380);
+    });
+    $("comp-sn-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        clearTimeout(compDebounce);
+        state.compFilters.offset = 0;
+        runComponentSearch();
+      }
+    });
+    $("comp-sn-clear").addEventListener("click", () => {
+      state.compFilters.sn = "";
+      state.compFilters.offset = 0;
+      syncCompControls();
+      runComponentSearch();
+    });
+
+    document.querySelectorAll("#comp-fleet-segmented .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.compFilters.fleet = b.getAttribute("data-comp-fleet") || "ALL";
+        state.compFilters.offset = 0;
+        syncCompControls();
+        runComponentSearch();
+      });
+    });
+
+    $("comp-tail-select").addEventListener("change", (e) => {
+      state.compFilters.tail = e.target.value;
+      state.compFilters.offset = 0;
+      runComponentSearch();
+    });
+    $("comp-ata-select").addEventListener("change", (e) => {
+      state.compFilters.ata = e.target.value;
+      state.compFilters.ataSub = "";
+      $("comp-ata-sub-input").value = "";
+      state.compFilters.offset = 0;
+      runComponentSearch();
+    });
+    $("comp-ata-sub-input").addEventListener("input", (e) => {
+      state.compFilters.ataSub = e.target.value;
+      scheduleCompSearch(380);
+    });
+    $("comp-ata-sub-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        clearTimeout(compDebounce);
+        state.compFilters.offset = 0;
+        runComponentSearch();
+      }
+    });
+
+    $("comp-search-btn").addEventListener("click", () => {
+      clearTimeout(compDebounce);
+      state.compFilters.pn = $("comp-pn-input").value;
+      state.compFilters.sn = $("comp-sn-input").value;
+      state.compFilters.ataSub = $("comp-ata-sub-input").value;
+      state.compFilters.offset = 0;
+      runComponentSearch();
+    });
+    $("comp-reset-btn").addEventListener("click", () => {
+      clearTimeout(compDebounce);
+      state.compFilters = { pn: "", sn: "", tail: "", ata: "", ataSub: "", fleet: "ALL", offset: 0 };
+      syncCompControls();
+      runComponentSearch();
+    });
+    $("comp-export-csv-btn").addEventListener("click", exportCompCsv);
+
+    document.querySelectorAll(".comp-example").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        jumpToComponentSearch({
+          pn: btn.getAttribute("data-comp-pn") || "",
+          sn: btn.getAttribute("data-comp-sn") || ""
+        });
+      });
+    });
+
+    // Installed Components Drawer controls
+    $("drawer-ata-select").addEventListener("change", (e) => {
+      state.drawerComp.ata = e.target.value;
+      fetchDrawerComponents(false);
+    });
+    let drawerDebounce = null;
+    $("drawer-q-input").addEventListener("input", (e) => {
+      state.drawerComp.q = e.target.value;
+      clearTimeout(drawerDebounce);
+      drawerDebounce = setTimeout(() => fetchDrawerComponents(false), 320);
+    });
+    $("drawer-open-full-btn").addEventListener("click", () => {
+      const d = state.drawerComp;
+      $("comp-drawer-modal").classList.add("hidden");
+      jumpToComponentSearch({ tail: d.tail, ata: d.ata, pn: d.q.trim() });
+    });
     $("dossier-view-all-btn").addEventListener("click", () => {
       state.filters.aircraft = state.currentDossierAc;
       state.filters.query = "";

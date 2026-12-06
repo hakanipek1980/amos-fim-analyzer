@@ -1,8 +1,12 @@
-# Security: NEVER commit AMOS raw data, SQLite DBs, JSONL exports, or secrets to GitHub
+# Security & Performance: NEVER commit AMOS raw data, large component dumps, SQLite DBs, JSONL exports, or secrets to GitHub
 *.sqlite
 *.db
 *.jsonl
 *.txt
+fleet_components.json
+fleet_components.db
+amos_dumps/
+amos dump/
 .env
 .env.*
 data/

@@ -7,9 +7,9 @@
   <meta name="theme-color" content="#0a0f18" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./style.css?v=2" />
+  <link rel="stylesheet" href="./style.css?v=3" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
-  <script src="./app.js?v=6" defer></script>
+  <script src="./app.js?v=7" defer></script>
 </head>
 <body>
   <!-- Auth Gate (Cloud / Supabase mode only) -->
@@ -95,6 +95,9 @@
     </button>
     <button class="tab-btn" data-tab="dashboard" role="tab" aria-selected="false">
       📊 Filo &amp; Chapter Analizi
+    </button>
+    <button class="tab-btn" data-tab="components" role="tab" aria-selected="false">
+      🔩 Filo Komponent &amp; P/N Efektivite
     </button>
   </nav>
 
@@ -219,7 +222,10 @@
               <h2 id="ac-compare-title">Bu Uçakta Nasıl Çözüldü?</h2>
               <p id="ac-compare-sub" class="muted"></p>
             </div>
-            <button id="open-dossier-from-compare" type="button" class="btn btn-chip btn-sm">Uçak Siciline Git →</button>
+            <div class="header-btn-group">
+              <button id="open-comp-from-compare" type="button" class="btn btn-chip btn-sm" title="Bu uçakta takılı aktif komponentleri göster">🔩 Takılı Komponentler</button>
+              <button id="open-dossier-from-compare" type="button" class="btn btn-chip btn-sm">Uçak Siciline Git →</button>
+            </div>
           </div>
           <div id="ac-compare-kpis" class="mini-kpi-row"></div>
           <div id="ac-compare-res-bars" class="res-bars compact"></div>
@@ -275,6 +281,7 @@
           </div>
           <div class="dossier-controls">
             <select id="dossier-ac-select" class="select-lg"></select>
+            <button id="dossier-comp-btn" type="button" class="btn btn-chip" title="Bu uçakta takılı aktif komponentleri incele">🔩 Takılı Komponentler</button>
             <button id="dossier-ai-btn" type="button" class="btn btn-ai">✦ Bu Uçağı AI ile Analiz Et</button>
           </div>
         </div>
@@ -357,6 +364,7 @@
                   <th class="num">Line</th>
                   <th class="num">MEL/HIL</th>
                   <th class="num">Açık</th>
+                  <th class="num">Komponent</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -388,6 +396,137 @@
         </div>
       </div>
     </section>
+
+    <!-- ==================== TAB 4: FLEET COMPONENTS & P/N EFFECTIVITY ==================== -->
+    <section id="tab-components" class="tab-panel">
+      <div class="card search-panel">
+        <div class="card-header" style="margin-bottom:10px">
+          <div>
+            <h2>🔩 Filo Komponent &amp; P/N Efektivite Sorgulama</h2>
+            <p class="muted">85 uçaklık aktif AMOS konfigürasyon verisinde (91.018 komponent) sunucu taraflı P/N efektivite, Uçak/ATA ve Seri Numarası (S/N) araması yapın.</p>
+          </div>
+          <span id="comp-snapshot-badge" class="badge badge-ata">85 Uçak · Canlı Sunucu Sorgusu</span>
+        </div>
+
+        <div class="comp-search-grid">
+          <div class="filter-group">
+            <label for="comp-pn-input">P/N Efektivite Sorgusu (En az 3 karakter)</label>
+            <div class="search-input-wrap">
+              <input id="comp-pn-input" type="search" placeholder="Ör. 3289562-5, CFM56, 3800702-1..." autocomplete="off" />
+              <button id="comp-pn-clear" type="button" class="input-clear hidden" title="Temizle">✕</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <label for="comp-sn-input">Seri Numarası (S/N) Takibi</label>
+            <div class="search-input-wrap">
+              <input id="comp-sn-input" type="search" placeholder="Ör. P-11284, 864132, MAL12059..." autocomplete="off" />
+              <button id="comp-sn-clear" type="button" class="input-clear hidden" title="Temizle">✕</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="filters-grid">
+          <div class="filter-group">
+            <label>Uçak Tipi (Filo)</label>
+            <div class="segmented" id="comp-fleet-segmented">
+              <button type="button" class="seg-btn active" data-comp-fleet="ALL">Tümü</button>
+              <button type="button" class="seg-btn" data-comp-fleet="737NG">737NG</button>
+              <button type="button" class="seg-btn" data-comp-fleet="737MAX">737MAX</button>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <label for="comp-tail-select">Uçak Kuyruk Tescili</label>
+            <select id="comp-tail-select">
+              <option value="">Tüm Filo (85 Uçak)</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <label for="comp-ata-select">ATA Chapter</label>
+            <select id="comp-ata-select">
+              <option value="">Tüm ATA Chapter'lar</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <label for="comp-ata-sub-input">Alt ATA (Opsiyonel Önek)</label>
+            <input id="comp-ata-sub-input" type="search" class="compact-input" placeholder="Ör. 32-11, 49-11-00, 72-00..." autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="quick-toggles-row">
+          <button id="comp-search-btn" type="button" class="btn btn-primary">🔍 Komponent Sorgula</button>
+          <button id="comp-reset-btn" type="button" class="btn btn-ghost btn-sm">Filtreleri Sıfırla</button>
+          <div class="quick-examples">
+            <span>Hızlı örnek:</span>
+            <button type="button" class="example-chip comp-example" data-comp-pn="CFM56-7B26E">CFM56-7B26E</button>
+            <button type="button" class="example-chip comp-example" data-comp-pn="3800702-1">3800702-1 (APU)</button>
+            <button type="button" class="example-chip comp-example" data-comp-pn="3289562-5">3289562-5 (Precooler)</button>
+            <button type="button" class="example-chip comp-example" data-comp-pn="162A1100">162A1100 (NLG)</button>
+            <button type="button" class="example-chip comp-example" data-comp-sn="P-11284">S/N P-11284</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="comp-hint-bar" class="comp-hint-bar">
+        P/N efektivite sorgusu için <strong>en az 3 karakter</strong> yazın veya <strong>Uçak</strong>, <strong>ATA</strong> ya da <strong>S/N</strong> seçerek sorgulayın. Tüm aramalar sunucu taraflı çalışır.
+      </div>
+
+      <div id="comp-loading" class="loading-bar hidden">
+        <div class="spinner"></div>
+        <span>Filo komponent konfigürasyonu sunucudan sorgulanıyor...</span>
+      </div>
+
+      <!-- Summary Counter Banner ("Toplam X uçakta Y adet takılı") -->
+      <div id="comp-summary-card" class="card comp-summary-card hidden">
+        <div class="comp-summary-top">
+          <div>
+            <div class="comp-summary-kicker">P/N EFEKTİVİTE &amp; FİLO KONFİGÜRASYON ÖZETİ</div>
+            <div id="comp-summary-headline" class="comp-summary-headline">Toplam 0 uçakta 0 adet takılı</div>
+            <div id="comp-summary-sub" class="muted"></div>
+          </div>
+          <div id="comp-summary-badges" class="badge-row"></div>
+        </div>
+        <div id="comp-tail-chips-wrap" class="comp-tail-chips-wrap hidden">
+          <div class="subhead" style="margin-bottom:6px">Takılı Olduğu Uçaklar (Tıkla → Filtrele)</div>
+          <div id="comp-tail-chips" class="tail-roster-strip"></div>
+        </div>
+      </div>
+
+      <!-- Results Table -->
+      <div id="comp-results-wrap" class="hidden">
+        <div class="results-header">
+          <div id="comp-results-count" class="results-count">0 kayıt</div>
+          <div class="results-actions">
+            <button id="comp-export-csv-btn" type="button" class="btn btn-ghost btn-sm">⬇ Görünür Sayfayı CSV İndir</button>
+            <div id="comp-pagination-top" class="pagination"></div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:0;overflow:hidden">
+          <div class="table-wrap">
+            <table class="data-table comp-table" id="comp-table">
+              <thead>
+                <tr>
+                  <th>Kuyruk</th>
+                  <th>Uçak Tipi</th>
+                  <th>P/N</th>
+                  <th>Açıklama</th>
+                  <th>S/N</th>
+                  <th>ATA</th>
+                  <th>Pozisyon</th>
+                  <th>Durum</th>
+                </tr>
+              </thead>
+              <tbody id="comp-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="comp-pagination-bottom" class="pagination pagination-bottom"></div>
+      </div>
+    </section>
   </main>
 
   <!-- ==================== WO DETAIL MODAL ==================== -->
@@ -399,9 +538,32 @@
           <h3 id="wo-modal-title">WO Detayı</h3>
           <div id="wo-modal-meta" class="badge-row"></div>
         </div>
-        <button type="button" class="btn btn-icon" data-close-modal="wo-modal">✕</button>
+        <div class="header-btn-group">
+          <button id="wo-modal-comp-btn" type="button" class="btn btn-chip btn-sm hidden" title="Bu uçakta ilgili ATA altında takılı komponentleri aç">🔩 Takılı Komponentler</button>
+          <button type="button" class="btn btn-icon" data-close-modal="wo-modal">✕</button>
+        </div>
       </div>
       <div id="wo-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== INSTALLED COMPONENTS SIDE DRAWER ==================== -->
+  <div id="comp-drawer-modal" class="modal modal-drawer hidden" role="dialog" aria-modal="true" aria-label="Uçaktaki Takılı Komponentler">
+    <div class="modal-backdrop" data-close-modal="comp-drawer-modal"></div>
+    <div class="modal-box drawer-box">
+      <div class="modal-header">
+        <div>
+          <h3 id="drawer-comp-title">🔩 Uçaktaki Takılı Komponentler</h3>
+          <div id="drawer-comp-meta" class="badge-row" style="margin-top:4px"></div>
+        </div>
+        <button type="button" class="btn btn-icon" data-close-modal="comp-drawer-modal">✕</button>
+      </div>
+      <div class="drawer-toolbar">
+        <select id="drawer-ata-select" aria-label="ATA Chapter Filtresi"></select>
+        <input id="drawer-q-input" type="search" placeholder="Bu uçakta P/N veya S/N filtrele..." autocomplete="off" />
+        <button id="drawer-open-full-btn" type="button" class="btn btn-chip btn-sm" title="Filo Komponent sekmesinde aç">Tam Modül →</button>
+      </div>
+      <div id="drawer-comp-body" class="modal-body"></div>
     </div>
   </div>
 
