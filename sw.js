@@ -1,4 +1,4 @@
-const CACHE_NAME = "amos-fim-pwa-v7";
+const CACHE_NAME = "amos-fim-pwa-v8";
 const ASSETS = [
   "./",
   "./index.html",

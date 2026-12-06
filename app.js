@@ -151,7 +151,7 @@
     if (s === "CORRECT") return "badge-status-ok";
     if (s === "ADDITIONAL") return "badge-status-add";
     if (s === "WRONG" || s === "MULTI_BOOKED") return "badge-status-err";
-    if (s === "UNKNOWN" || s === "UNDETECTED") return "badge-status-warn";
+    if (s === "UNKNOWN" || s === "UNDETECTED" || s === "OK_NOT_PREFMAN") return "badge-status-warn";
     return "badge-res";
   }
 
@@ -1747,19 +1747,66 @@
     const totalQty = sum ? Number(sum.total_qty || 0) : totalFallback;
     const tailCount = sum ? Number(sum.tail_count || 0) : new Set((state.lastComp.items || []).map((x) => x.tail)).size;
     const distinctPns = sum ? Number(sum.distinct_pn_count || 0) : 0;
-
-    $("comp-summary-card").classList.remove("hidden");
-    $("comp-summary-headline").textContent =
-      totalQty > 0
-        ? `Toplam ${fmtNum(tailCount)} uçakta ${fmtNum(totalQty)} adet takılı`
-        : "Eşleşen aktif komponent bulunamadı";
-
     const f = state.compFilters;
-    const parts = [];
-    if (f.pn) parts.push(`P/N: "${f.pn}"`);
-    if (f.sn) parts.push(`S/N: "${f.sn}"`);
-    if (f.tail) parts.push(`Uçak: ${f.tail}`);
     const effAta = f.ataSub.trim() || f.ata.trim();
+
+    const card = $("comp-summary-card");
+    card.classList.remove("hidden");
+    card.classList.toggle("is-empty", totalQty === 0);
+
+    // Removable active filter chips so user always sees combined filters clearly
+    const filterTags = [];
+    if (f.pn.trim()) filterTags.push({ key: "pn", label: `P/N: ${f.pn.trim()}` });
+    if (f.sn.trim()) filterTags.push({ key: "sn", label: `S/N: ${f.sn.trim()}` });
+    if (f.tail) filterTags.push({ key: "tail", label: `Uçak: ${f.tail}` });
+    if (effAta) filterTags.push({ key: "ata", label: `ATA: ${effAta}` });
+    if (f.fleet !== "ALL") filterTags.push({ key: "fleet", label: `Filo: ${f.fleet}` });
+
+    const afBar = $("comp-active-filters");
+    if (filterTags.length > 0) {
+      afBar.classList.remove("hidden");
+      afBar.innerHTML = `<span class="active-filters-label">Aktif Filtre:</span>` + filterTags.map((tg) => `
+        <button type="button" class="filter-tag" data-clear-comp-filter="${esc(tg.key)}" title="Bu filtreyi kaldır">
+          <span>${esc(tg.label)}</span>
+          <span class="tag-x">✕</span>
+        </button>
+      `).join("");
+      afBar.querySelectorAll("[data-clear-comp-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const k = btn.getAttribute("data-clear-comp-filter");
+          if (k === "pn") state.compFilters.pn = "";
+          else if (k === "sn") state.compFilters.sn = "";
+          else if (k === "tail") state.compFilters.tail = "";
+          else if (k === "ata") { state.compFilters.ata = ""; state.compFilters.ataSub = ""; }
+          else if (k === "fleet") state.compFilters.fleet = "ALL";
+          state.compFilters.offset = 0;
+          syncCompControls();
+          runComponentSearch();
+        });
+      });
+    } else {
+      afBar.classList.add("hidden");
+    }
+
+    // Clear aviation-native headline (especially when P/N is NOT installed on selected tail)
+    let headline = "";
+    if (totalQty > 0) {
+      headline = `Toplam ${fmtNum(tailCount)} uçakta ${fmtNum(totalQty)} adet takılı`;
+    } else if (f.tail && f.pn.trim()) {
+      headline = `${f.tail} uçağında P/N "${f.pn.trim()}" takılı değil`;
+    } else if (f.tail && f.sn.trim()) {
+      headline = `${f.tail} uçağında S/N "${f.sn.trim()}" bulunamadı`;
+    } else if (f.tail && effAta) {
+      headline = `${f.tail} · ATA ${effAta} için aktif komponent bulunamadı`;
+    } else {
+      headline = "Eşleşen aktif komponent bulunamadı";
+    }
+    $("comp-summary-headline").textContent = headline;
+
+    const parts = [];
+    if (f.pn.trim()) parts.push(`P/N: "${f.pn.trim()}"`);
+    if (f.sn.trim()) parts.push(`S/N: "${f.sn.trim()}"`);
+    if (f.tail) parts.push(`Uçak: ${f.tail}`);
     if (effAta) parts.push(`ATA: ${effAta}`);
     if (f.fleet !== "ALL") parts.push(`Filo: ${f.fleet}`);
     if (distinctPns > 0) parts.push(`${fmtNum(distinctPns)} tekil P/N`);
@@ -1778,6 +1825,54 @@
       badges.push(`<span class="badge badge-max">737MAX: ${fmtNum(bf["737MAX"].tails)} uçak / ${fmtNum(bf["737MAX"].qty)} adet</span>`);
     }
     $("comp-summary-badges").innerHTML = badges.join("");
+
+    // Smart 1-click recovery buttons when zero results match
+    const emptyBox = $("comp-empty-actions");
+    if (totalQty === 0) {
+      const actions = [];
+      const pnTrim = f.pn.trim();
+      const dashMatch = pnTrim.match(/^(.{3,})-[A-Za-z0-9]+$/);
+      if (dashMatch) {
+        const basePn = dashMatch[1];
+        actions.push(`<button type="button" class="btn btn-primary btn-sm" data-empty-act="base-pn" data-base-pn="${esc(basePn)}">🔎 Taban P/N ile dene (${esc(basePn)} — tüm dash'ler)</button>`);
+      }
+      if (f.tail && (pnTrim || f.sn.trim())) {
+        actions.push(`<button type="button" class="btn btn-chip btn-sm" data-empty-act="clear-pn-sn">✈ P/N'i temizle, sadece ${esc(f.tail)} komponentlerini göster</button>`);
+      }
+      if (f.tail && pnTrim) {
+        actions.push(`<button type="button" class="btn btn-chip btn-sm" data-empty-act="clear-tail">🌐 "${esc(pnTrim)}" tüm 85 uçakta nerede takılı?</button>`);
+      }
+      if (f.fleet !== "ALL") {
+        actions.push(`<button type="button" class="btn btn-ghost btn-sm" data-empty-act="clear-fleet">Tüm Filolarda Ara (737NG + 737MAX)</button>`);
+      }
+
+      if (actions.length) {
+        emptyBox.classList.remove("hidden");
+        emptyBox.innerHTML = actions.join("");
+        emptyBox.querySelectorAll("[data-empty-act]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const act = btn.getAttribute("data-empty-act");
+            if (act === "base-pn") {
+              state.compFilters.pn = btn.getAttribute("data-base-pn") || "";
+            } else if (act === "clear-pn-sn") {
+              state.compFilters.pn = "";
+              state.compFilters.sn = "";
+            } else if (act === "clear-tail") {
+              state.compFilters.tail = "";
+            } else if (act === "clear-fleet") {
+              state.compFilters.fleet = "ALL";
+            }
+            state.compFilters.offset = 0;
+            syncCompControls();
+            runComponentSearch();
+          });
+        });
+      } else {
+        emptyBox.classList.add("hidden");
+      }
+    } else {
+      emptyBox.classList.add("hidden");
+    }
 
     const tails = (sum && Array.isArray(sum.tails)) ? sum.tails : [];
     const chipsWrap = $("comp-tail-chips-wrap");

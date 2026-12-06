@@ -7,9 +7,9 @@
   <meta name="theme-color" content="#0a0f18" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./style.css?v=3" />
+  <link rel="stylesheet" href="./style.css?v=4" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
-  <script src="./app.js?v=7" defer></script>
+  <script src="./app.js?v=8" defer></script>
 </head>
 <body>
   <!-- Auth Gate (Cloud / Supabase mode only) -->
@@ -462,7 +462,7 @@
           <div class="quick-examples">
             <span>Hızlı örnek:</span>
             <button type="button" class="example-chip comp-example" data-comp-pn="CFM56-7B26E">CFM56-7B26E</button>
-            <button type="button" class="example-chip comp-example" data-comp-pn="3800702-1">3800702-1 (APU)</button>
+            <button type="button" class="example-chip comp-example" data-comp-pn="3800702">3800702 (APU -1/-2)</button>
             <button type="button" class="example-chip comp-example" data-comp-pn="3289562-5">3289562-5 (Precooler)</button>
             <button type="button" class="example-chip comp-example" data-comp-pn="162A1100">162A1100 (NLG)</button>
             <button type="button" class="example-chip comp-example" data-comp-sn="P-11284">S/N P-11284</button>
@@ -481,6 +481,7 @@
 
       <!-- Summary Counter Banner ("Toplam X uçakta Y adet takılı") -->
       <div id="comp-summary-card" class="card comp-summary-card hidden">
+        <div id="comp-active-filters" class="active-filters-bar hidden"></div>
         <div class="comp-summary-top">
           <div>
             <div class="comp-summary-kicker">P/N EFEKTİVİTE &amp; FİLO KONFİGÜRASYON ÖZETİ</div>
@@ -489,6 +490,7 @@
           </div>
           <div id="comp-summary-badges" class="badge-row"></div>
         </div>
+        <div id="comp-empty-actions" class="comp-empty-actions hidden"></div>
         <div id="comp-tail-chips-wrap" class="comp-tail-chips-wrap hidden">
           <div class="subhead" style="margin-bottom:6px">Takılı Olduğu Uçaklar (Tıkla → Filtrele)</div>
           <div id="comp-tail-chips" class="tail-roster-strip"></div>
